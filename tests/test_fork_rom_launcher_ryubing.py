@@ -5,7 +5,7 @@ import pathlib
 import subprocess
 
 LAUNCHER = pathlib.Path(__file__).resolve().parent.parent / "bin" / "rom-launcher"
-PATTERN = "retrodeck/external_components/ryubing/bin/Ryujinx"
+PATTERN = "retrodeck/external_components/(ryubing/bin/Ryujinx|eden/app/)"
 
 
 def _fake_tools(tmp_path, running_checks):

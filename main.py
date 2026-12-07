@@ -11,6 +11,7 @@ sys.path.insert(0, plugin_dir)
 
 import decky
 import fork_diag
+import fork_eden
 import fork_lsfg
 import fork_ryubing
 import fork_shaders
@@ -118,6 +119,7 @@ class Plugin:
 
     async def _main(self):  # Decky lifecycle — must be async
         fork_ryubing.configure(decky.DECKY_USER_HOME)
+        fork_eden.configure(decky.DECKY_USER_HOME)
         self.loop = asyncio.get_running_loop()
 
         # ── 1. Wire adapters ────────────────────────────────────────────────
@@ -365,6 +367,26 @@ class Plugin:
             self._retrodeck_paths.roms_path(),
             client.post_json,
         )
+
+    async def setup_fork_eden(self):
+        """Fork addition: start the Switch setup for Eden in the background (see ``fork_eden``).
+
+        Returns ``fork_eden.progress()``: ``{running, step, detail, result}``.
+        """
+        api = self._firmware_service._config.romm_api
+        client = api._client
+
+        def download(firmware_id, file_name, dest, progress):
+            quoted = urllib.parse.quote(file_name, safe="")
+            client.download(f"/api/firmware/{firmware_id}/content/{quoted}", dest, progress)
+
+        return fork_eden.start_setup(
+            decky.DECKY_USER_HOME, self._retrodeck_paths.roms_path(), api.list_firmware, download
+        )
+
+    async def get_fork_eden_progress(self):
+        """Fork addition: where the background Eden setup is (``fork_eden.progress``)."""
+        return fork_eden.progress()
 
     async def get_fork_ryubing_progress(self):
         """Fork addition: where the background Switch setup is (``fork_ryubing.progress``)."""

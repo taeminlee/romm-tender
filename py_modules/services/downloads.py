@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
+import fork_eden
 import fork_ryubing
 
 from domain.disc_formats import DISC_IMAGE_EXTENSIONS
@@ -594,6 +595,7 @@ class DownloadService:
         # Fork addition (msu10): a Switch game's update/ and mod/ are registered with Ryubing.
         if system == "switch":
             fork_ryubing.link_downloaded_game(extract_dir, self._logger)
+            fork_eden.link_downloaded_game(extract_dir, self._logger)
 
         return self._install_recorder.do_record_install(
             rom_id=rom_id,

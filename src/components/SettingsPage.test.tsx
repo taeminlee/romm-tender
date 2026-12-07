@@ -95,8 +95,8 @@ vi.mock("./settings/AdvancedSection", () => ({
 vi.mock("./ForkLsfgSystems", () => ({
   ForkLsfgSystems: () => createElement("div", { "data-testid": "fork-lsfg" }),
 }));
-vi.mock("./ForkRyubingSetup", () => ({
-  ForkRyubingSetup: () => createElement("div", { "data-testid": "fork-ryubing" }),
+vi.mock("./ForkEdenSetup", () => ({
+  ForkEdenSetup: () => createElement("div", { "data-testid": "fork-eden" }),
 }));
 vi.mock("./ForkDiagSend", () => ({
   ForkDiagSend: () => createElement("div", { "data-testid": "fork-diag" }),

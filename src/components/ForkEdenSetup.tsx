@@ -1,19 +1,20 @@
-// Fork addition (0.33.1-msu10): one-button Switch setup (py_modules/fork_ryubing.py), shown under
-// Settings › Advanced. Puts the RomM server's Switch keys and firmware where Ryubing reads them and links
-// every downloaded Switch game's update/ and mod/.
-// msu14: Ryubing runs inside RetroDECK as an external component built from the user's AppImage.
-// msu11: the setup runs on a backend thread; this polls its progress so a long first install shows movement.
+// Fork addition (0.33.1-msu18): one-button Switch setup for Eden (py_modules/fork_eden.py), shown under
+// Settings › Advanced. Replaces the Ryubing button (msu10–17): Eden is fetched from its official release feed
+// when no AppImage is on the Deck, unpacked into RetroDECK's external components, and given the RomM server's
+// Switch keys and firmware, the ROM folder for updates, and each game's mods. The setup runs on a backend thread;
+// this polls its progress.
 
 import { useEffect, useRef, useState, FC } from "react";
 import { PanelSection, PanelSectionRow, ButtonItem, Field } from "@decky/ui";
-import { getForkRyubingProgress, setupForkRyubing, ForkRyubingProgress, ForkRyubingResult } from "../api/backend";
+import { getForkEdenProgress, setupForkEden, ForkEdenProgress, ForkEdenResult } from "../api/backend";
 
 const IDLE_TEXT =
-  "~/Applications 의 Ryubing AppImage(x64) 를 RetroDECK 에 넣고, RomM 의 스위치 키·펌웨어와 받은 게임의 업데이트·한글패치를 연결합니다.";
+  "Eden 을 받아 RetroDECK 에 넣고, RomM 의 스위치 키·펌웨어와 받은 게임의 업데이트·한글패치를 연결합니다. 코어는 Eden (Standalone) 을 고르세요.";
 
 const STEP_TEXT: Record<string, string> = {
-  check: "Ryubing 확인 중…",
-  component: "Ryubing 을 RetroDECK 에 넣는 중…",
+  check: "Eden 확인 중…",
+  download: "Eden 받는 중…",
+  component: "Eden 을 RetroDECK 에 넣는 중…",
   keys: "키 받는 중…",
   firmware_download: "펌웨어 받는 중…",
   firmware_install: "펌웨어 설치 중…",
@@ -22,25 +23,25 @@ const STEP_TEXT: Record<string, string> = {
 
 const POLL_MS = 1500;
 
-function resultText(r: ForkRyubingResult): string {
+function resultText(r: ForkEdenResult): string {
   if (!r.success) return r.message;
   return [
-    `Ryubing ${r.appimage.replace(/\.AppImage$/i, "")} ${r.component === "installed" ? "넣음" : "그대로"}`,
-    r.retrodeck === "kept" ? "직접 둔 실행기 유지" : "RetroDECK 연결됨",
+    `Eden ${r.appimage.replace(/\.AppImage$/i, "")} ${r.component === "installed" ? "넣음" : "그대로"}`,
+    r.launcher === "kept" ? "직접 둔 실행기 유지" : "RetroDECK 연결됨",
     `키 ${r.keys.length}개`,
     r.firmware ? `펌웨어 ${r.firmware.name}` : "펌웨어 없음(서버에 zip 없음)",
-    `게임 ${r.games.length}개 연결`,
+    `한글패치 ${r.games.length}개`,
   ].join(" · ");
 }
 
-export const ForkRyubingSetup: FC = () => {
-  const [p, setP] = useState<ForkRyubingProgress | null>(null);
+export const ForkEdenSetup: FC = () => {
+  const [p, setP] = useState<ForkEdenProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const poll = async () => {
     try {
-      const next = await getForkRyubingProgress();
+      const next = await getForkEdenProgress();
       setP(next);
       if (next.running) timer.current = setTimeout(() => void poll(), POLL_MS);
     } catch (e) {
@@ -60,7 +61,7 @@ export const ForkRyubingSetup: FC = () => {
   const run = async () => {
     setError(null);
     try {
-      setP(await setupForkRyubing());
+      setP(await setupForkEden());
       timer.current = setTimeout(() => void poll(), POLL_MS);
     } catch (e) {
       setError(`설정을 시작하지 못했습니다: ${String(e)}`);
@@ -76,11 +77,11 @@ export const ForkRyubingSetup: FC = () => {
   return (
     <PanelSection title="스위치">
       <PanelSectionRow>
-        <Field label="Ryubing 설정" description={description} focusable={true} bottomSeparator="none" />
+        <Field label="Eden 설정" description={description} focusable={true} bottomSeparator="none" />
       </PanelSectionRow>
       <PanelSectionRow>
         <ButtonItem layout="below" bottomSeparator="none" disabled={running} onClick={() => void run()}>
-          {running ? "설정 중…" : "스위치 설정 (Ryubing)"}
+          {running ? "설정 중…" : "스위치 설정 (Eden)"}
         </ButtonItem>
       </PanelSectionRow>
     </PanelSection>

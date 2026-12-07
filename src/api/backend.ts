@@ -978,6 +978,23 @@ export type ForkRyubingResult =
 export type ForkRyubingProgress = { running: boolean; step: string; detail: string; result: ForkRyubingResult | null };
 export const setupForkRyubing = callable<[], ForkRyubingProgress>("setup_fork_ryubing");
 export const getForkRyubingProgress = callable<[], ForkRyubingProgress>("get_fork_ryubing_progress");
+// Fork addition (0.33.1-msu18): one-button Switch setup for Eden (py_modules/fork_eden.py).
+export type ForkEdenResult =
+  | {
+      success: true;
+      appimage: string;
+      downloaded: boolean;
+      component: "installed" | "current";
+      launcher: "installed" | "kept";
+      config: "created" | "added" | "present" | "skipped";
+      keys: string[];
+      firmware: { name: string; ncas: number } | null;
+      games: { title_id: string; mods: string[] }[];
+    }
+  | { success: false; reason: string; message: string };
+export type ForkEdenProgress = { running: boolean; step: string; detail: string; result: ForkEdenResult | null };
+export const setupForkEden = callable<[], ForkEdenProgress>("setup_fork_eden");
+export const getForkEdenProgress = callable<[], ForkEdenProgress>("get_fork_eden_progress");
 // Fork addition (0.33.1-msu17): diagnostic bundle to the RomM server's add-on (py_modules/fork_diag.py).
 export type ForkDiagResult = { success: true; saved: string; bytes: number } | { success: false; reason: string; message: string };
 export const sendForkDiag = callable<[], ForkDiagResult>("send_fork_diag");

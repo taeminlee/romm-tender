@@ -54,10 +54,10 @@ lsfg_wanted() {
     return 1
 }
 
-# Fork addition (0.33.1-msu16): Switch games run in Ryubing inside RetroDECK. Closed from
-# Steam, that Ryujinx can stay behind, and the next start then never finishes loading.
+# Fork addition (0.33.1-msu16, Eden msu18): Switch games run in Ryubing or Eden inside RetroDECK.
+# Closed from Steam, the emulator can stay behind, and the next start then never finishes loading.
 # Every RetroDECK start is a new sandbox that cannot see the old one, so clear it from here.
-ryubing_pattern="retrodeck/external_components/ryubing/bin/Ryujinx"
+ryubing_pattern="retrodeck/external_components/(ryubing/bin/Ryujinx|eden/app/)"
 ryubing_cleanup() {
     local arg
     for arg in "$@"; do
