@@ -229,3 +229,13 @@ def test_download_hook_is_quiet_without_eden(tmp_path, monkeypatch):
     monkeypatch.setattr(fork_eden, "_home", str(tmp_path))
     fork_eden.link_downloaded_game(str(_game(tmp_path / "roms")))
     assert not os.path.exists(fork_eden.data_dir(str(tmp_path)))
+
+
+def test_ensure_setting_marks_it_non_default_and_respects_the_user(tmp_path):
+    cfg = str(tmp_path / "qt-config.ini")
+    fork_eden.ensure_paths(cfg, "/roms/switch")
+    assert fork_eden.ensure_setting(cfg, "Miscellaneous", "log_filter", "*:Info Service.FS:Debug") is True
+    text = pathlib.Path(cfg).read_text()
+    assert "[Miscellaneous]\nlog_filter\\default=false\nlog_filter=*:Info Service.FS:Debug" in text
+    assert "gamedirs\\4\\deep_scan\\default=false" in text
+    assert fork_eden.ensure_setting(cfg, "Miscellaneous", "log_filter", "x") is False

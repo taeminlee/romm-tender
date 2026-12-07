@@ -311,6 +311,7 @@ def ensure_paths(cfg_file: str, rom_dir: str) -> str:
             "gamedirs\\3\\path=SysNAND\n"
             "gamedirs\\3\\expanded=true\n"
             f"gamedirs\\4\\path={rom_dir}\n"
+            "gamedirs\\4\\deep_scan\\default=false\n"
             "gamedirs\\4\\deep_scan=true\n"
             "gamedirs\\4\\expanded=true\n"
             "gamedirs\\size=4\n"
@@ -344,6 +345,34 @@ def ensure_paths(cfg_file: str, rom_dir: str) -> str:
         f.write("\n".join(lines) + "\n")
     os.replace(tmp, cfg_file)
     return "added"
+
+
+def ensure_setting(cfg_file: str, section: str, key: str, value: str) -> bool:
+    """Set ``key`` in ``[section]`` unless the user already chose a value; returns whether it wrote.
+
+    A setting with a default is read from the file only when ``key\\default=false``
+    is there too (``Config::ReadStringSetting``); otherwise Eden uses its default.
+    """
+    lines = []
+    if os.path.exists(cfg_file):
+        with open(cfg_file, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    start, end = _ini_section(lines, section)
+    if start < 0:
+        lines += ["", f"[{section}]"]
+        start = end = len(lines)
+    body = lines[start:end]
+    if any(ln == f"{key}\\default=false" for ln in body):
+        return False
+    body = [ln for ln in body if not ln.startswith((f"{key}=", f"{key}\\default="))]
+    body += [f"{key}\\default=false", f"{key}={value}"]
+    lines[start:end] = body
+    os.makedirs(os.path.dirname(cfg_file), exist_ok=True)
+    tmp = cfg_file + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(tmp, cfg_file)
+    return True
 
 
 # ── Keys, firmware, mods ─────────────────────────────────────────────
@@ -480,6 +509,8 @@ def setup(
     data = data_dir(user_home)
     os.makedirs(data, exist_ok=True)
     config = ensure_paths(config_path(user_home), os.path.join(roms_path, "switch")) if roms_path else "skipped"
+    # File-system debug lines show which update/DLC files Eden finds; harmless otherwise.
+    ensure_setting(config_path(user_home), "Miscellaneous", "log_filter", "*:Info Service.FS:Debug")
 
     report("keys", "")
     try:
