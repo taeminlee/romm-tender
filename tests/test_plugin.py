@@ -895,6 +895,7 @@ _MIGRATION_BLOCKED_WHITELIST: set[str] = {
     "set_fork_lsfg",  # fork addition: writes ~/.config/romm-tender/lsfg-systems only, no plugin data
     "setup_fork_ryubing",  # fork addition: writes Ryubing's own folders only, no plugin data
     "get_fork_ryubing_progress",  # fork addition: reads in-memory setup progress only
+    "send_fork_diag",  # fork addition: reads logs and posts them to the RomM server, no plugin data
     # Read-only library / sync state queries.
     "get_cached_game_detail",
     "get_platform_core_info",

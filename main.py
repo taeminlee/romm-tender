@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.join(plugin_dir, "py_modules"))
 sys.path.insert(0, plugin_dir)
 
 import decky
+import fork_diag
 import fork_lsfg
 import fork_ryubing
 import fork_shaders
@@ -349,6 +350,20 @@ class Plugin:
 
         return fork_ryubing.start_setup(
             decky.DECKY_USER_HOME, self._retrodeck_paths.roms_path(), api.list_firmware, download
+        )
+
+    async def send_fork_diag(self):
+        """Fork addition: send a diagnostic bundle to the RomM server's add-on (see ``fork_diag``).
+
+        Returns ``{success: True, saved, bytes}`` or ``{success: False, reason, message}``.
+        """
+        client = self._firmware_service._config.romm_api._client
+        return await asyncio.to_thread(
+            fork_diag.send,
+            decky.DECKY_USER_HOME,
+            fork_diag.plugin_version(plugin_dir),
+            self._retrodeck_paths.roms_path(),
+            client.post_json,
         )
 
     async def get_fork_ryubing_progress(self):

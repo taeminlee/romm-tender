@@ -978,6 +978,9 @@ export type ForkRyubingResult =
 export type ForkRyubingProgress = { running: boolean; step: string; detail: string; result: ForkRyubingResult | null };
 export const setupForkRyubing = callable<[], ForkRyubingProgress>("setup_fork_ryubing");
 export const getForkRyubingProgress = callable<[], ForkRyubingProgress>("get_fork_ryubing_progress");
+// Fork addition (0.33.1-msu17): diagnostic bundle to the RomM server's add-on (py_modules/fork_diag.py).
+export type ForkDiagResult = { success: true; saved: string; bytes: number } | { success: false; reason: string; message: string };
+export const sendForkDiag = callable<[], ForkDiagResult>("send_fork_diag");
 export const getRomMetadata = callable<[number], RomMetadata>("get_rom_metadata");
 export const getMetadataCachePage = callable<[number, number], { items: Record<string, RomMetadata>; total: number }>(
   "get_metadata_cache_page",

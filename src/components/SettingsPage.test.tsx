@@ -98,6 +98,9 @@ vi.mock("./ForkLsfgSystems", () => ({
 vi.mock("./ForkRyubingSetup", () => ({
   ForkRyubingSetup: () => createElement("div", { "data-testid": "fork-ryubing" }),
 }));
+vi.mock("./ForkDiagSend", () => ({
+  ForkDiagSend: () => createElement("div", { "data-testid": "fork-diag" }),
+}));
 vi.mock("./ForkForceUpdate", () => ({
   ForkForceUpdate: () => createElement("div", { "data-testid": "fork-force-update" }),
 }));
