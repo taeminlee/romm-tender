@@ -57,3 +57,16 @@ def test_send_explains_a_server_without_the_add_on(tmp_path):
 
     r = fork_diag.send(str(_home(tmp_path)), "v", "", post)
     assert r["success"] is False and "romm-hb" in r["message"]
+
+
+def test_eden_log_keeps_the_start_and_collapses_floods(tmp_path):
+    home = _home(tmp_path)
+    log = home.joinpath(*RD, "data", "eden", "log")
+    log.mkdir(parents=True)
+    flood = "".join(
+        f"[  16.{i:06d}] HW.Memory <Error> core/memory.cpp:624: Unmapped Read32 @ 0x1\n" for i in range(5000)
+    )
+    (log / "eden_log.txt").write_text("[   0.1] Loader <Info> Loading update v65536\n" + flood)
+    text = fork_diag.collect(str(home), "v", "")
+    assert "Loading update v65536" in text
+    assert "Unmapped Read32 @ 0x1  (x5000)" in text

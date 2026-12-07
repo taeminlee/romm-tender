@@ -39,6 +39,39 @@ def _tail(path: str, lines: int, skip: tuple[str, ...] = ()) -> str:
     return "\n".join(rows[-lines:])
 
 
+def _head(path: str, lines: int) -> str:
+    return "\n".join(_read(path, 2_000_000).splitlines()[:lines])
+
+
+_NOTABLE = (
+    "Loader",
+    "Patch",
+    "Update",
+    "update",
+    "LayeredFS",
+    "Firmware",
+    "firmware",
+    "Critical",
+    "<Error>",
+    "<Warning>",
+)
+
+
+def _notable(path: str, limit: int = 200) -> str:
+    """Lines worth reading from a log that floods (repeats collapsed): loaders, patches, warnings, errors."""
+    out: list[str] = []
+    seen: dict[str, int] = {}
+    for line in _read(path, 8_000_000).splitlines():
+        if not any(k in line for k in _NOTABLE):
+            continue
+        key = line.split("]", 1)[-1]
+        seen[key] = seen.get(key, 0) + 1
+        if seen[key] == 1:
+            out.append(line)
+    rows = [f"{r}  (x{seen[r.split(']', 1)[-1]]})" if seen[r.split("]", 1)[-1]] > 1 else r for r in out]
+    return "\n".join(rows[:limit])
+
+
 def _newest(pattern: str, count: int) -> list[str]:
     files = [p for p in glob.glob(pattern) if os.path.isfile(p)]
     return sorted(files, key=os.path.getmtime, reverse=True)[:count]
@@ -134,7 +167,9 @@ def collect(user_home: str, plugin_version: str, roms_path: str) -> str:
         ),
         ("eden launcher (ryubing slot)", _read(os.path.join(comp, "component_launcher.sh"))),
         ("eden qt-config [Paths]", _ini_section(os.path.join(rd, "config", "eden", "qt-config.ini"), "Paths")),
-        ("eden log", _tail(os.path.join(rd, "data", "eden", "log", "eden_log.txt"), 300)),
+        ("eden log (start)", _head(os.path.join(rd, "data", "eden", "log", "eden_log.txt"), 250)),
+        ("eden log (notable)", _notable(os.path.join(rd, "data", "eden", "log", "eden_log.txt"))),
+        ("eden log (end)", _tail(os.path.join(rd, "data", "eden", "log", "eden_log.txt"), 40)),
         ("eden keys/firmware", _listing(os.path.join(rd, "data", "eden"))),
         ("ryubing component", _read(os.path.join(comp, "component_version")).strip()),
         ("ryubing config", _ryubing_config(os.path.join(ryu, "Config.json"))),
