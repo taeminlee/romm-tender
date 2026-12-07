@@ -300,7 +300,7 @@ def test_retrodeck_launcher_written_and_permission_granted(tmp_path, monkeypatch
     )
     with open(path) as f:
         body = f.read()
-    assert 'flatpak-spawn --host flatpak run io.github.ryubing.Ryujinx --fullscreen "$@"' in body
+    assert 'flatpak-spawn --host flatpak run io.github.ryubing.Ryujinx --hide-updates --fullscreen "$@"' in body
     assert os.stat(path).st_mode & 0o111
     assert calls == [["override", "--user", "--talk-name=org.freedesktop.Flatpak", "net.retrodeck.retrodeck"]]
 
@@ -313,3 +313,13 @@ def test_retrodeck_launcher_keeps_a_foreign_one(tmp_path):
     assert fork_ryubing.install_retrodeck_launcher(str(tmp_path)) == "kept"
     with open(path) as f:
         assert "my-own-ryubing" in f.read()
+
+
+def test_setup_rewrites_an_older_tender_launcher(tmp_path):
+    path = fork_ryubing.retrodeck_launcher_path(str(tmp_path))
+    os.makedirs(os.path.dirname(path))
+    with open(path, "w") as f:
+        f.write('#!/bin/bash\n# tender-ryubing-launcher\nexec flatpak-spawn --host flatpak run x --fullscreen "$@"\n')
+    assert fork_ryubing.install_retrodeck_launcher(str(tmp_path)) == "installed"
+    with open(path) as f:
+        assert "--hide-updates" in f.read()

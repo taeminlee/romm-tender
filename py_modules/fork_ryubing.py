@@ -161,7 +161,9 @@ _LAUNCHER = f"""#!/bin/bash
 {_LAUNCHER_MARK} (written by Tender's Switch setup; delete to stop using it)
 # RetroDECK 0.10 runs Ryubing only as a component; this one hands the game to
 # the Ryubing flatpak installed on the host.
-exec flatpak-spawn --host flatpak run {FLATPAK_ID} --fullscreen "$@"
+# --hide-updates: the in-app updater cannot replace a flatpak, and its prompt
+# crashed 1.3.3 on the Deck when a newer release was out (msu13).
+exec flatpak-spawn --host flatpak run {FLATPAK_ID} --hide-updates --fullscreen "$@"
 """
 
 
