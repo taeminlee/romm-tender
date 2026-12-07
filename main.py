@@ -10,6 +10,7 @@ sys.path.insert(0, plugin_dir)
 
 import decky
 import fork_lsfg
+import fork_ryubing
 import fork_shaders
 from bootstrap import (
     RuntimeBundle,
@@ -114,6 +115,7 @@ class Plugin:
             raise
 
     async def _main(self):  # Decky lifecycle — must be async
+        fork_ryubing.configure(decky.DECKY_USER_HOME)
         self.loop = asyncio.get_running_loop()
 
         # ── 1. Wire adapters ────────────────────────────────────────────────
@@ -329,6 +331,21 @@ class Plugin:
             bool(self.settings.get("romm_allow_insecure_ssl")),
             headers,
             decky.DECKY_USER_HOME,
+        )
+
+    async def setup_fork_ryubing(self):
+        """Fork addition: install Ryubing, Switch keys/firmware from RomM, and link downloaded games.
+
+        See ``fork_ryubing.setup``. Returns ``{success: True, installed, newly_installed,
+        keys, firmware, games}`` or ``{success: False, reason, message}``.
+        """
+        api = self._firmware_service._config.romm_api
+        return await asyncio.to_thread(
+            fork_ryubing.setup,
+            decky.DECKY_USER_HOME,
+            self._retrodeck_paths.roms_path(),
+            api.list_firmware,
+            api.download_firmware,
         )
 
     async def get_fork_lsfg(self):

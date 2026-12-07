@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
+import fork_ryubing
+
 from domain.disc_formats import DISC_IMAGE_EXTENSIONS
 from domain.disk_space import disk_space_verdict
 from domain.download_frames import cancelled_frame, failed_frame
@@ -589,6 +591,9 @@ class DownloadService:
         # auto-generated above), so the rename happens here, last of all the
         # filesystem work, so a later failure cleans up the renamed dir.
         extract_dir, launch_file = self._maybe_es_de_collapse_io(extract_dir, launch_file)
+        # Fork addition (msu10): a Switch game's update/ and mod/ are registered with Ryubing.
+        if system == "switch":
+            fork_ryubing.link_downloaded_game(extract_dir, self._logger)
 
         return self._install_recorder.do_record_install(
             rom_id=rom_id,

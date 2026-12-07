@@ -893,6 +893,7 @@ _MIGRATION_BLOCKED_WHITELIST: set[str] = {
     "install_fork_shaders",  # fork addition: writes RetroArch shader folders only, no plugin data
     "get_fork_lsfg",  # fork addition: reads ~/.config/romm-tender/lsfg-systems and the ROM folder
     "set_fork_lsfg",  # fork addition: writes ~/.config/romm-tender/lsfg-systems only, no plugin data
+    "setup_fork_ryubing",  # fork addition: writes Ryubing's own folders only, no plugin data
     # Read-only library / sync state queries.
     "get_cached_game_detail",
     "get_platform_core_info",
