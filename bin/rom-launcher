@@ -54,6 +54,26 @@ lsfg_wanted() {
     return 1
 }
 
+# Fork addition (0.33.1-msu16): Switch games run in Ryubing inside RetroDECK. Closed from
+# Steam, that Ryujinx can stay behind, and the next start then never finishes loading.
+# Every RetroDECK start is a new sandbox that cannot see the old one, so clear it from here.
+ryubing_pattern="retrodeck/external_components/ryubing/bin/Ryujinx"
+ryubing_cleanup() {
+    local arg
+    for arg in "$@"; do
+        [[ $arg == *"/roms/switch/"* ]] || continue
+        pkill -f -- "$ryubing_pattern" 2>/dev/null || return 0
+        for _ in 1 2 3 4 5 6; do
+            pgrep -f -- "$ryubing_pattern" >/dev/null 2>&1 || return 0
+            sleep 0.5
+        done
+        pkill -9 -f -- "$ryubing_pattern" 2>/dev/null || true
+        return 0
+    done
+    return 0
+}
+ryubing_cleanup "$@"
+
 if lsfg_wanted "$@"; then
     exec "$lsfg_script" "$@"
 fi
