@@ -22,14 +22,14 @@ What it does, all on the host, with paths as RetroDECK's sandbox sees them
 - **Firmware**: every ``.nca`` of the firmware zip copied, name kept, into
   ``<data>/eden/nand/system/Contents/registered`` after emptying it
   (``qt_common/util/content.cpp``, firmware install).
-- **Updates**: nothing per game. ``[Paths] external_content_dirs`` gets the
+- **Updates**: nothing per game. ``external_content_dirs`` gets the
   ROM folder; Eden scans it recursively for update/DLC NSPs
   (``ExternalContentProvider``), so a game folder's ``update/`` is found.
 - **Mods**: LayeredFS zips unpacked to ``<data>/eden/load/<TITLEID>/<name>/``
   (``bis_factory.cpp``: ``{:016X}``); enabled unless listed as disabled.
-- **qt-config.ini**: when there is none, only ``[Paths]`` (Eden's own default
-  game folders plus the ROM folder, and the external-content folder); when
-  there is one, the ROM folder is added to ``external_content_dirs`` if missing.
+- **qt-config.ini**: in ``[UI]``, ``Paths\\gamedirs`` (Eden's default folders
+  plus the ROM folder, deep scan) and ``Paths\\external_content_dirs`` (the ROM
+  folder), added to whatever Eden already saved.
 
 Controller mapping is left to Eden's own settings: picking the Steam
 controller once under Controls maps every button.
@@ -298,53 +298,88 @@ def _ini_section(lines: list[str], name: str) -> tuple[int, int]:
     return (start, len(lines)) if start >= 0 else (-1, -1)
 
 
-def ensure_paths(cfg_file: str, rom_dir: str) -> str:
-    """Make Eden list and scan *rom_dir*; returns ``"created"``, ``"added"`` or ``"present"``."""
-    rom_dir = rom_dir.rstrip("/")
+def _read_lines(cfg_file: str) -> list[str]:
     if not os.path.exists(cfg_file):
-        body = (
-            "[Paths]\n"
-            "gamedirs\\1\\path=SDMC\n"
-            "gamedirs\\1\\expanded=true\n"
-            "gamedirs\\2\\path=UserNAND\n"
-            "gamedirs\\2\\expanded=true\n"
-            "gamedirs\\3\\path=SysNAND\n"
-            "gamedirs\\3\\expanded=true\n"
-            f"gamedirs\\4\\path={rom_dir}\n"
-            "gamedirs\\4\\deep_scan\\default=false\n"
-            "gamedirs\\4\\deep_scan=true\n"
-            "gamedirs\\4\\expanded=true\n"
-            "gamedirs\\size=4\n"
-            f"external_content_dirs\\1\\path={rom_dir}\n"
-            "external_content_dirs\\size=1\n"
-        )
-        os.makedirs(os.path.dirname(cfg_file), exist_ok=True)
-        with open(cfg_file, "w", encoding="utf-8") as f:
-            f.write(body)
-        return "created"
+        return []
     with open(cfg_file, encoding="utf-8") as f:
-        lines = f.read().splitlines()
-    start, end = _ini_section(lines, "Paths")
-    if start < 0:
-        lines += ["", "[Paths]"]
-        start = end = len(lines)
-    body = lines[start:end]
-    paths = [ln.split("=", 1)[1] for ln in body if re.match(r"^external_content_dirs\\\d+\\path=", ln)]
-    if rom_dir in (p.rstrip("/") for p in paths):
-        return "present"
-    size = 0
-    for ln in body:
-        m = re.match(r"^external_content_dirs\\size=(\d+)", ln)
-        if m:
-            size = int(m.group(1))
-    body = [ln for ln in body if not ln.startswith("external_content_dirs\\size=")]
-    body += [f"external_content_dirs\\{size + 1}\\path={rom_dir}", f"external_content_dirs\\size={size + 1}"]
-    lines[start:end] = body
+        return f.read().splitlines()
+
+
+def _write_lines(cfg_file: str, lines: list[str]) -> None:
+    os.makedirs(os.path.dirname(cfg_file), exist_ok=True)
     tmp = cfg_file + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     os.replace(tmp, cfg_file)
-    return "added"
+
+
+def _array_paths(body: list[str], name: str) -> tuple[list[str], int]:
+    prefix = f"Paths\\{name}\\"
+    paths = [ln.split("=", 1)[1].rstrip("/") for ln in body if re.match(re.escape(prefix) + r"\d+\\path=", ln)]
+    size = 0
+    for ln in body:
+        if ln.startswith(prefix + "size="):
+            size = int(ln.split("=", 1)[1] or 0)
+    return paths, size
+
+
+def ensure_paths(cfg_file: str, rom_dir: str) -> str:
+    """Make Eden list and scan *rom_dir*; returns ``"created"``, ``"added"`` or ``"present"``.
+
+    Eden reads the paths inside ``[UI]`` with a ``Paths\\`` prefix
+    (``QtConfig::ReadUIValues`` calls ``ReadPathValues`` within the UI group),
+    e.g. ``Paths\\external_content_dirs\\1\\path``. msu18-21 wrote a top-level
+    ``[Paths]`` that Eden never reads; it is removed here.
+    """
+    rom_dir = rom_dir.rstrip("/")
+    lines = _read_lines(cfg_file)
+    existed = bool(lines)
+    start, end = _ini_section(lines, "Paths")
+    if start >= 0:  # drop the header line too
+        del lines[start - 1 : end]
+    start, end = _ini_section(lines, "UI")
+    if start < 0:
+        lines += ["[UI]"] if not lines else ["", "[UI]"]
+        start = end = len(lines)
+    body = lines[start:end]
+    changed = False
+
+    games, gsize = _array_paths(body, "gamedirs")
+    if gsize == 0:
+        body = [ln for ln in body if not ln.startswith("Paths\\gamedirs\\")]
+        for i, path in enumerate(("SDMC", "UserNAND", "SysNAND", rom_dir), start=1):
+            body += [f"Paths\\gamedirs\\{i}\\path={path}", f"Paths\\gamedirs\\{i}\\expanded=true"]
+        body += [
+            "Paths\\gamedirs\\4\\deep_scan\\default=false",
+            "Paths\\gamedirs\\4\\deep_scan=true",
+            "Paths\\gamedirs\\size=4",
+        ]
+        changed = True
+    elif rom_dir not in games:
+        n = gsize + 1
+        body = [ln for ln in body if not ln.startswith("Paths\\gamedirs\\size=")]
+        body += [
+            f"Paths\\gamedirs\\{n}\\path={rom_dir}",
+            f"Paths\\gamedirs\\{n}\\deep_scan\\default=false",
+            f"Paths\\gamedirs\\{n}\\deep_scan=true",
+            f"Paths\\gamedirs\\{n}\\expanded=true",
+            f"Paths\\gamedirs\\size={n}",
+        ]
+        changed = True
+
+    ext, esize = _array_paths(body, "external_content_dirs")
+    if rom_dir not in ext:
+        n = esize + 1
+        body = [ln for ln in body if not ln.startswith("Paths\\external_content_dirs\\size=")]
+        body += [f"Paths\\external_content_dirs\\{n}\\path={rom_dir}", f"Paths\\external_content_dirs\\size={n}"]
+        changed = True
+
+    lines[start:end] = body
+    if changed or start >= 0:
+        _write_lines(cfg_file, lines)
+    if not existed:
+        return "created"
+    return "added" if changed else "present"
 
 
 def ensure_setting(cfg_file: str, section: str, key: str, value: str) -> bool:

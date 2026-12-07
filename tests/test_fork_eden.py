@@ -132,17 +132,27 @@ def test_paths_created_then_extended(tmp_path):
     cfg = str(tmp_path / "qt-config.ini")
     assert fork_eden.ensure_paths(cfg, "/home/deck/retrodeck/roms/switch/") == "created"
     text = pathlib.Path(cfg).read_text()
-    assert "external_content_dirs\\1\\path=/home/deck/retrodeck/roms/switch\n" in text
-    assert "gamedirs\\4\\deep_scan=true" in text and "gamedirs\\size=4" in text
+    assert text.startswith("[UI]\n")
+    assert "Paths\\external_content_dirs\\1\\path=/home/deck/retrodeck/roms/switch\n" in text
+    assert "Paths\\external_content_dirs\\size=1" in text
+    assert "Paths\\gamedirs\\4\\deep_scan\\default=false\nPaths\\gamedirs\\4\\deep_scan=true" in text
     assert fork_eden.ensure_paths(cfg, "/home/deck/retrodeck/roms/switch") == "present"
-    with open(cfg, "w") as f:
-        f.write(
-            "[UI]\nx=1\n[Paths]\nexternal_content_dirs\\1\\path=/other\nexternal_content_dirs\\size=1\n[Controls]\ny=2\n"
-        )
-    assert fork_eden.ensure_paths(cfg, "/roms/switch") == "added"
-    text = pathlib.Path(cfg).read_text()
-    assert "external_content_dirs\\2\\path=/roms/switch" in text and "external_content_dirs\\size=2" in text
-    assert text.count("external_content_dirs\\size=") == 1 and "[Controls]\ny=2" in text
+
+
+def test_paths_fix_the_old_top_level_section_and_extend_edens_own(tmp_path):
+    cfg = tmp_path / "qt-config.ini"
+    cfg.write_text(
+        "[UI]\ntheme=dark\nPaths\\gamedirs\\1\\path=SDMC\nPaths\\gamedirs\\size=1\n"
+        "Paths\\external_content_dirs\\1\\path=/other\nPaths\\external_content_dirs\\size=1\n"
+        "[Paths]\nexternal_content_dirs\\1\\path=/roms/switch\nexternal_content_dirs\\size=1\n"
+        "[Controls]\ny=2\n"
+    )
+    assert fork_eden.ensure_paths(str(cfg), "/roms/switch") == "added"
+    text = cfg.read_text()
+    assert "[Paths]" not in text and "[Controls]\ny=2" in text and "theme=dark" in text
+    assert "Paths\\gamedirs\\2\\path=/roms/switch" in text and "Paths\\gamedirs\\size=2" in text
+    assert "Paths\\external_content_dirs\\2\\path=/roms/switch" in text
+    assert text.count("Paths\\external_content_dirs\\size=") == 1 and "Paths\\external_content_dirs\\size=2" in text
 
 
 def test_firmware_keys_and_mods(tmp_path):
@@ -237,5 +247,5 @@ def test_ensure_setting_marks_it_non_default_and_respects_the_user(tmp_path):
     assert fork_eden.ensure_setting(cfg, "Miscellaneous", "log_filter", "*:Info Service.FS:Debug") is True
     text = pathlib.Path(cfg).read_text()
     assert "[Miscellaneous]\nlog_filter\\default=false\nlog_filter=*:Info Service.FS:Debug" in text
-    assert "gamedirs\\4\\deep_scan\\default=false" in text
+    assert "Paths\\gamedirs\\4\\deep_scan\\default=false" in text
     assert fork_eden.ensure_setting(cfg, "Miscellaneous", "log_filter", "x") is False
