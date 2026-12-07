@@ -257,7 +257,11 @@ def test_default_config_only_when_missing(tmp_path):
     assert cfg["game_dirs"] == ["/home/deck/retrodeck/roms/switch"]
     assert cfg["autoload_dirs"] == []
     assert cfg["check_updates_on_start"] is False
-    assert cfg["input_config"][0]["name"].startswith("Steam Virtual Gamepad")
+    pads = {i["player_index"]: i for i in cfg["input_config"] if i["backend"] == "GamepadSDL3"}
+    assert set(pads) == {"Player1", "Handheld"}
+    assert {i["id"] for i in pads.values()} == {"0-00000003-28de-0000-ff11-000001000000"}
+    assert pads["Handheld"]["controller_type"] == "Handheld"
+    assert cfg["docked_mode"] is False
     (base / "Config.json").write_text("{}")
     assert fork_ryubing.install_default_config(str(base), "/x") is False
     assert (base / "Config.json").read_text() == "{}"

@@ -27,9 +27,13 @@ Ryubing itself writes (read from the Ryubing source, git.ryujinx.app/ryubing/ryu
 - **Mods**: ``<base>/mods/contents/<titleid>/<name>/romfs|exefs`` — a mod with
   no ``mods.json`` entry is enabled (``ModLoader``: ``modData?.Enabled ?? true``).
 - **Config.json**, only when there is none: RetroDECK's own Ryubing defaults
-  (Steam Virtual Gamepad as player 1, no update check, fullscreen), shipped
-  beside this module as ``fork_ryubing_config.json`` (RetroDECK/components,
-  GPL-3.0, archive_old/ryubing/rd_assets/rd_config/Config.json).
+  (no update check, fullscreen), shipped beside this module as
+  ``fork_ryubing_config.json`` (RetroDECK/components, GPL-3.0,
+  archive_old/ryubing/rd_assets/rd_config/Config.json), changed in msu15 to what
+  Ryubing 1.4.0 saved on the Deck in Game Mode: the controller is
+  ``GamepadSDL3`` ``0-00000003-28de-0000-ff11-000001000000`` (RetroDECK's
+  SDL2-era ``1-…`` matched nothing, so no button worked), bound as Player 1 and
+  as Handheld, with docked mode off (720p, touch stays on).
 
 Keys and firmware come from the RomM server's ``switch`` firmware entries. A
 RomM Switch game laid out as ``<game>.nsp`` + ``update/*.nsp`` + ``mod/*.zip``
