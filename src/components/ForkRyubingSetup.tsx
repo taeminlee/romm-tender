@@ -1,6 +1,7 @@
 // Fork addition (0.33.1-msu10): one-button Switch setup (py_modules/fork_ryubing.py), shown under
 // Settings › Advanced. Installs the Ryubing flatpak when missing, puts the RomM server's Switch keys and
 // firmware where Ryubing reads them, and links every downloaded Switch game's update/ and mod/.
+// msu12: also links RetroDECK's "Ryubing (Standalone)" to the host flatpak.
 // msu11: the setup runs on a backend thread; this polls its progress so a long first install shows movement.
 
 import { useEffect, useRef, useState, FC } from "react";
@@ -13,6 +14,7 @@ const IDLE_TEXT =
 const STEP_TEXT: Record<string, string> = {
   check: "Ryubing 확인 중…",
   flatpak: "Ryubing 설치 중 (Flathub, 처음엔 런타임까지 받아 몇 분 걸립니다)…",
+  retrodeck: "RetroDECK 에 Ryubing 연결 중…",
   keys: "키 받는 중…",
   firmware_download: "펌웨어 받는 중…",
   firmware_install: "펌웨어 설치 중…",
@@ -25,6 +27,7 @@ function resultText(r: ForkRyubingResult): string {
   if (!r.success) return r.message;
   return [
     r.newly_installed ? "Ryubing 설치됨" : "Ryubing 확인됨",
+    r.retrodeck === "no_permission" ? "RetroDECK 연결 권한 실패" : "RetroDECK 연결됨",
     `키 ${r.keys.length}개`,
     r.firmware ? `펌웨어 ${r.firmware.name}` : "펌웨어 없음(서버에 zip 없음)",
     `게임 ${r.games.length}개 연결`,

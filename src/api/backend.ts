@@ -968,6 +968,7 @@ export type ForkRyubingResult =
       success: true;
       installed: string;
       newly_installed: boolean;
+      retrodeck: "installed" | "kept" | "no_permission";
       keys: string[];
       firmware: { name: string; ncas: number } | null;
       games: { title_id: string; update: string | null; mods: string[] }[];

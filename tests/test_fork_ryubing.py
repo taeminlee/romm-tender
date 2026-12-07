@@ -179,6 +179,16 @@ def _server(tmp_path):
     return (lambda: entries), download
 
 
+@pytest.fixture(autouse=True)
+def _no_host_flatpak(monkeypatch):
+    """No test may run the real flatpak binary."""
+    monkeypatch.setattr(fork_ryubing, "_flatpak", lambda args, home, timeout: _Done())
+
+
+class _Done:
+    returncode = 0
+
+
 def test_setup_installs_everything(tmp_path, monkeypatch):
     monkeypatch.setattr(fork_ryubing, "flatpak_installation", lambda home: "system")
     monkeypatch.setattr(fork_ryubing, "allow_roms_path", lambda home, roms: False)
@@ -269,3 +279,37 @@ def test_install_flatpak_is_per_user_and_streams_output(tmp_path, monkeypatch):
     assert fork_ryubing.install_flatpak(str(tmp_path), lines.append) == (True, "user")
     assert "--user" in calls[1] and "--system" not in calls[1]
     assert lines == ["Installing 1/2", "Installing 2/2", "Done"]
+
+
+def test_retrodeck_launcher_written_and_permission_granted(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(fork_ryubing, "_flatpak", lambda args, home, timeout: (calls.append(args), _Done())[1])
+    assert fork_ryubing.install_retrodeck_launcher(str(tmp_path)) == "installed"
+    path = fork_ryubing.retrodeck_launcher_path(str(tmp_path))
+    assert path.endswith(
+        os.path.join(
+            ".var",
+            "app",
+            "net.retrodeck.retrodeck",
+            "data",
+            "retrodeck",
+            "external_components",
+            "ryubing",
+            "component_launcher.sh",
+        )
+    )
+    with open(path) as f:
+        body = f.read()
+    assert 'flatpak-spawn --host flatpak run io.github.ryubing.Ryujinx --fullscreen "$@"' in body
+    assert os.stat(path).st_mode & 0o111
+    assert calls == [["override", "--user", "--talk-name=org.freedesktop.Flatpak", "net.retrodeck.retrodeck"]]
+
+
+def test_retrodeck_launcher_keeps_a_foreign_one(tmp_path):
+    path = fork_ryubing.retrodeck_launcher_path(str(tmp_path))
+    os.makedirs(os.path.dirname(path))
+    with open(path, "w") as f:
+        f.write("#!/bin/bash\nexec my-own-ryubing\n")
+    assert fork_ryubing.install_retrodeck_launcher(str(tmp_path)) == "kept"
+    with open(path) as f:
+        assert "my-own-ryubing" in f.read()

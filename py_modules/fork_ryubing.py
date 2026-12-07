@@ -155,6 +155,65 @@ def allow_roms_path(user_home: str, roms_path: str) -> bool:
         return False
 
 
+RETRODECK_ID = "net.retrodeck.retrodeck"
+_LAUNCHER_MARK = "# tender-ryubing-launcher"
+_LAUNCHER = f"""#!/bin/bash
+{_LAUNCHER_MARK} (written by Tender's Switch setup; delete to stop using it)
+# RetroDECK 0.10 runs Ryubing only as a component; this one hands the game to
+# the Ryubing flatpak installed on the host.
+exec flatpak-spawn --host flatpak run {FLATPAK_ID} --fullscreen "$@"
+"""
+
+
+def retrodeck_launcher_path(user_home: str) -> str:
+    """Host path of RetroDECK's ``/var/data/retrodeck/external_components/ryubing/component_launcher.sh``.
+
+    That is the ``staticpath`` RetroDECK 0.10's ``es_find_rules.xml`` gives
+    ``%EMULATOR_RYUBING%`` (seen on a Deck, 0.10.10b); ``/var/data`` in the
+    sandbox is the app's ``~/.var/app/<id>/data``.
+    """
+    return os.path.join(
+        user_home,
+        ".var",
+        "app",
+        RETRODECK_ID,
+        "data",
+        "retrodeck",
+        "external_components",
+        "ryubing",
+        "component_launcher.sh",
+    )
+
+
+def install_retrodeck_launcher(user_home: str) -> str:
+    """Make RetroDECK's "Ryubing (Standalone)" start the host flatpak.
+
+    Writes the external-component launcher (unless someone else's is there)
+    and lets RetroDECK talk to the host's flatpak service, which
+    ``flatpak-spawn --host`` needs and RetroDECK does not ask for. Returns
+    ``"installed"``, ``"kept"`` (a launcher not written by Tender) or
+    ``"no_permission"`` (the override failed).
+    """
+    path = retrodeck_launcher_path(user_home)
+    try:
+        with open(path, encoding="utf-8") as f:
+            if _LAUNCHER_MARK not in f.read():
+                return "kept"
+    except OSError:
+        pass
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(_LAUNCHER)
+    os.chmod(tmp, 0o755)
+    os.replace(tmp, path)
+    try:
+        r = _flatpak(["override", "--user", "--talk-name=org.freedesktop.Flatpak", RETRODECK_ID], user_home, 60)
+    except (OSError, subprocess.SubprocessError):
+        return "no_permission"
+    return "installed" if r.returncode == 0 else "no_permission"
+
+
 # ── Keys and firmware ────────────────────────────────────────────────
 
 
@@ -420,6 +479,8 @@ def setup(
     os.makedirs(base, exist_ok=True)
     if roms_path:
         allow_roms_path(user_home, roms_path)
+    report("retrodeck", "")
+    launcher = install_retrodeck_launcher(user_home)
 
     report("keys", "")
     try:
@@ -463,6 +524,7 @@ def setup(
         "success": True,
         "installed": installed or "native",
         "newly_installed": newly,
+        "retrodeck": launcher,
         "keys": keys,
         "firmware": firmware,
         "games": games,
