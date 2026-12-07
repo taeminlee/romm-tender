@@ -1,7 +1,7 @@
 // Fork addition (0.33.1-msu10): one-button Switch setup (py_modules/fork_ryubing.py), shown under
-// Settings › Advanced. Installs the Ryubing flatpak when missing, puts the RomM server's Switch keys and
-// firmware where Ryubing reads them, and links every downloaded Switch game's update/ and mod/.
-// msu12: also links RetroDECK's "Ryubing (Standalone)" to the host flatpak.
+// Settings › Advanced. Puts the RomM server's Switch keys and firmware where Ryubing reads them and links
+// every downloaded Switch game's update/ and mod/.
+// msu14: Ryubing runs inside RetroDECK as an external component built from the user's AppImage.
 // msu11: the setup runs on a backend thread; this polls its progress so a long first install shows movement.
 
 import { useEffect, useRef, useState, FC } from "react";
@@ -9,12 +9,11 @@ import { PanelSection, PanelSectionRow, ButtonItem, Field } from "@decky/ui";
 import { getForkRyubingProgress, setupForkRyubing, ForkRyubingProgress, ForkRyubingResult } from "../api/backend";
 
 const IDLE_TEXT =
-  "Ryubing 이 없으면 설치하고, RomM 의 스위치 키·펌웨어를 넣고, 받은 게임의 업데이트·한글패치를 연결합니다. Ryubing 을 닫고 누르세요.";
+  "~/Applications 의 Ryubing AppImage(x64) 를 RetroDECK 에 넣고, RomM 의 스위치 키·펌웨어와 받은 게임의 업데이트·한글패치를 연결합니다.";
 
 const STEP_TEXT: Record<string, string> = {
   check: "Ryubing 확인 중…",
-  flatpak: "Ryubing 설치 중 (Flathub, 처음엔 런타임까지 받아 몇 분 걸립니다)…",
-  retrodeck: "RetroDECK 에 Ryubing 연결 중…",
+  component: "Ryubing 을 RetroDECK 에 넣는 중…",
   keys: "키 받는 중…",
   firmware_download: "펌웨어 받는 중…",
   firmware_install: "펌웨어 설치 중…",
@@ -26,8 +25,8 @@ const POLL_MS = 1500;
 function resultText(r: ForkRyubingResult): string {
   if (!r.success) return r.message;
   return [
-    r.newly_installed ? "Ryubing 설치됨" : "Ryubing 확인됨",
-    r.retrodeck === "no_permission" ? "RetroDECK 연결 권한 실패" : "RetroDECK 연결됨",
+    `Ryubing ${r.appimage.replace(/\.AppImage$/i, "")} ${r.component === "installed" ? "넣음" : "그대로"}`,
+    r.retrodeck === "kept" ? "직접 둔 실행기 유지" : "RetroDECK 연결됨",
     `키 ${r.keys.length}개`,
     r.firmware ? `펌웨어 ${r.firmware.name}` : "펌웨어 없음(서버에 zip 없음)",
     `게임 ${r.games.length}개 연결`,

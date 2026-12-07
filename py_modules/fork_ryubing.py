@@ -1,23 +1,35 @@
-"""Fork addition (0.33.1-msu10): one-button Switch setup for Ryubing (the Ryujinx continuation).
+"""Fork addition (0.33.1-msu10, reworked msu14): one-button Switch setup for Ryubing (the Ryujinx continuation).
 
-RetroDECK ships no Switch emulator; its find rule launches a Ryubing the user
-installed, usually the ``io.github.ryubing.Ryujinx`` flatpak. Getting a Switch
-game running then needs four things done by hand in Ryubing's menus. This does
-them from files, in the layout Ryubing itself writes (read from the Ryubing
-source, git.ryujinx.app/ryubing/ryujinx at master, 2026-12):
+RetroDECK 0.10 (0.10.5b and later) no longer ships a Switch emulator. Its
+``es_find_rules.xml`` still lists "Ryubing (Standalone)", pointing only at a
+component: ``/var/data/retrodeck/external_components/ryubing/component_launcher.sh``
+(seen on a Deck, 0.10.10b). RetroDECK built that component, until it was
+removed, from the official Ryubing AppImage: ``usr/bin`` copied to ``bin/`` and
+``bin/Ryujinx.sh`` started from the launcher (RetroDECK/components,
+archive_old/ryubing). This module does the same from an AppImage the user
+downloaded, so Ryubing runs inside RetroDECK's sandbox like any of its
+emulators: in Game Mode its window is the game's, and it gets the sandbox's
+display and sound. (msu12/13 started the host flatpak through
+``flatpak-spawn --host`` instead; on the Deck that window never appeared in Game
+Mode and sound failed, so that path is gone.)
 
-- **Keys**: ``*.keys`` copied into ``<base>/system`` (``ContentManager.InstallKeys``,
-  ``AppDataManager.KeysDirPath``).
+Inside the sandbox ``XDG_CONFIG_HOME`` is ``~/.var/app/net.retrodeck.retrodeck/config``,
+so Ryubing's data lives in ``<that>/Ryujinx``. Files are placed in the layout
+Ryubing itself writes (read from the Ryubing source, git.ryujinx.app/ryubing/ryujinx,
+2026-12):
+
+- **Keys**: ``*.keys`` into ``<base>/system`` (``ContentManager.InstallKeys``).
 - **Firmware**: every ``.nca`` of the firmware zip, ``.cnmt`` dropped from the
-  name, written as ``<base>/bis/system/Contents/registered/<id>.nca/00``; the
-  whole ``registered`` folder is replaced (``InstallFromZip`` + ``FinishInstallation``).
+  name, as ``<base>/bis/system/Contents/registered/<id>.nca/00``; the whole
+  ``registered`` folder is replaced (``InstallFromZip`` + ``FinishInstallation``).
 - **Updates**: ``<base>/games/<titleid>/updates.json`` = ``{"selected": path,
   "paths": [...]}`` (``TitleUpdatesHelper``; snake_case JSON).
 - **Mods**: ``<base>/mods/contents/<titleid>/<name>/romfs|exefs`` — a mod with
   no ``mods.json`` entry is enabled (``ModLoader``: ``modData?.Enabled ?? true``).
-
-``<base>`` is ``~/.var/app/io.github.ryubing.Ryujinx/config/Ryujinx`` for the
-flatpak, ``~/.config/Ryujinx`` otherwise.
+- **Config.json**, only when there is none: RetroDECK's own Ryubing defaults
+  (Steam Virtual Gamepad as player 1, no update check, fullscreen), shipped
+  beside this module as ``fork_ryubing_config.json`` (RetroDECK/components,
+  GPL-3.0, archive_old/ryubing/rd_assets/rd_config/Config.json).
 
 Keys and firmware come from the RomM server's ``switch`` firmware entries. A
 RomM Switch game laid out as ``<game>.nsp`` + ``update/*.nsp`` + ``mod/*.zip``
@@ -28,6 +40,8 @@ absolute paths, no ``..`` and no links.
 
 from __future__ import annotations
 
+import contextlib
+import glob
 import json
 import os
 import re
@@ -42,13 +56,26 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-FLATPAK_ID = "io.github.ryubing.Ryujinx"
-FLATHUB_REPO = "https://dl.flathub.org/repo/flathub.flatpakrepo"
+RETRODECK_ID = "net.retrodeck.retrodeck"
 MAX_MOD_BYTES = 8 * 1024 * 1024 * 1024
 _NCA_RE = re.compile(r"^[0-9a-f]{32}\.nca$")
 _TID_RE = re.compile(r"^[0-9a-f]{16}$")
 _KEY_LINE = re.compile(r"^\s*[A-Za-z0-9_]+\s*=\s*[0-9A-Fa-f]+\s*$")
 _MOD_DIRS = ("romfs", "exefs", "cheats")
+_APPIMAGE_RE = re.compile(r"^ryujinx.*\.appimage$", re.I)
+_EM_X86_64 = 0x3E
+_CONFIG_DEFAULTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fork_ryubing_config.json")
+_LAUNCHER_MARK = "# tender-ryubing-launcher"
+_LAUNCHER = f"""#!/bin/bash
+{_LAUNCHER_MARK} (written by Tender's Switch setup; delete to stop using it)
+# Runs the Ryubing copied out of the user's AppImage inside RetroDECK, the way
+# RetroDECK's own Ryubing component did. --hide-updates: the in-app updater
+# cannot replace this copy, and its prompt crashed Ryubing 1.3.3 on the Deck.
+d="$(cd "$(dirname "${{BASH_SOURCE[0]}}")" && pwd)"
+exe="$d/bin/Ryujinx.sh"
+[ -x "$exe" ] || exe="$d/bin/Ryujinx"
+exec "$exe" --hide-updates --fullscreen "$@"
+"""
 
 _home: str | None = None
 
@@ -63,15 +90,21 @@ def _fail(reason: str, message: str) -> dict[str, Any]:
     return {"success": False, "reason": reason, "message": message}
 
 
-# ── Where Ryubing keeps its data ─────────────────────────────────────
+# ── Where things live ────────────────────────────────────────────────
 
 
 def base_dir(user_home: str) -> str:
-    flat = os.path.join(user_home, ".var", "app", FLATPAK_ID, "config", "Ryujinx")
-    native = os.path.join(user_home, ".config", "Ryujinx")
-    if os.path.isdir(os.path.join(user_home, ".var", "app", FLATPAK_ID)) or not os.path.isdir(native):
-        return flat
-    return native
+    """Ryubing's data folder as RetroDECK's sandbox sees it (``$XDG_CONFIG_HOME/Ryujinx``)."""
+    return os.path.join(user_home, ".var", "app", RETRODECK_ID, "config", "Ryujinx")
+
+
+def component_dir(user_home: str) -> str:
+    """Host path of RetroDECK's ``/var/data/retrodeck/external_components/ryubing``."""
+    return os.path.join(user_home, ".var", "app", RETRODECK_ID, "data", "retrodeck", "external_components", "ryubing")
+
+
+def retrodeck_launcher_path(user_home: str) -> str:
+    return os.path.join(component_dir(user_home), "component_launcher.sh")
 
 
 def _host_env(user_home: str) -> dict[str, str]:
@@ -81,120 +114,103 @@ def _host_env(user_home: str) -> dict[str, str]:
     if orig:
         env["LD_LIBRARY_PATH"] = orig
     env["HOME"] = user_home
-    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
     return env
 
 
-def _flatpak(args: list[str], user_home: str, timeout: int) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["flatpak", *args], env=_host_env(user_home), capture_output=True, text=True, timeout=timeout, check=False
-    )
+# ── The Ryubing AppImage ─────────────────────────────────────────────
 
 
-def flatpak_installation(user_home: str) -> str | None:
-    """``"system"`` or ``"user"`` when the Ryubing flatpak is installed, else None."""
-    for scope in ("system", "user"):
-        try:
-            if _flatpak(["info", f"--{scope}", FLATPAK_ID], user_home, 30).returncode == 0:
-                return scope
-        except (OSError, subprocess.SubprocessError):
-            return None
-    return None
-
-
-def install_flatpak(user_home: str, report: Callable[[str], None] | None = None) -> tuple[bool, str]:
-    """Install Ryubing from Flathub for this user.
-
-    Per user, never ``--system``: a system install asks polkit for the admin
-    password, and Game Mode has no agent to show that prompt, so the install
-    waits until it times out (msu10). The output is streamed to *report* so
-    the panel can show the download moving.
-    """
+def _elf_machine(path: str) -> int | None:
     try:
-        _flatpak(["remote-add", "--user", "--if-not-exists", "flathub", FLATHUB_REPO], user_home, 120)
-        proc = subprocess.Popen(
-            ["flatpak", "install", "--user", "-y", "--noninteractive", "flathub", FLATPAK_ID],
+        with open(path, "rb") as f:
+            head = f.read(20)
+    except OSError:
+        return None
+    if len(head) < 20 or head[:4] != b"\x7fELF":
+        return None
+    return struct.unpack_from("<H", head, 18)[0]
+
+
+def _version_key(name: str) -> list[int]:
+    return [int(x) for x in re.findall(r"\d+", name)]
+
+
+def find_appimage(user_home: str) -> tuple[str | None, list[str]]:
+    """The newest x86-64 Ryubing AppImage in ``~/Applications`` or ``~/Downloads``.
+
+    Returns ``(path or None, names of AppImages skipped for another CPU)``.
+    """
+    good, other = [], []
+    for folder in ("Applications", "Downloads", "다운로드"):
+        for path in glob.glob(os.path.join(user_home, folder, "*")):
+            name = os.path.basename(path)
+            if not _APPIMAGE_RE.match(name) or not os.path.isfile(path):
+                continue
+            (good if _elf_machine(path) == _EM_X86_64 else other).append(path)
+    best = max(good, key=lambda p: _version_key(os.path.basename(p))) if good else None
+    return best, [os.path.basename(p) for p in other]
+
+
+def install_component(user_home: str, appimage: str) -> str:
+    """Copy the AppImage's app folder (``usr/lib``) into RetroDECK's ``external_components/ryubing/bin``.
+
+    Skipped when the same AppImage was installed before. Returns ``"installed"``
+    or ``"current"``. ``--appimage-extract`` is the AppImage runtime's own
+    unpacker; it needs no FUSE.
+    """
+    comp = component_dir(user_home)
+    stamp = os.path.join(comp, "component_version")
+    want = os.path.basename(appimage)
+    try:
+        with open(stamp, encoding="utf-8") as f:
+            if f.read().strip() == want and os.path.isdir(os.path.join(comp, "bin")):
+                return "current"
+    except OSError:
+        pass
+    os.makedirs(comp, exist_ok=True)
+    work = tempfile.mkdtemp(prefix=".tender-", dir=comp)
+    try:
+        exe = os.path.join(work, "ryubing.AppImage")
+        shutil.copyfile(appimage, exe)
+        os.chmod(exe, 0o755)
+        r = subprocess.run(
+            [exe, "--appimage-extract"],
+            cwd=work,
             env=_host_env(user_home),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
+            capture_output=True,
             text=True,
+            timeout=900,
+            check=False,
         )
-    except OSError as e:
-        return False, str(e)
-    tail: list[str] = []
-    assert proc.stdout is not None
-    buf = ""
-    while True:
-        ch = proc.stdout.read(1)
-        if not ch:
-            break
-        if ch in "\r\n":
-            line = buf.strip()
-            buf = ""
-            if line:
-                tail = [*tail, line][-5:]
-                if report:
-                    report(line[-120:])
-        else:
-            buf += ch
-    code = proc.wait()
-    if code == 0:
-        return True, "user"
-    return False, " / ".join(tail)[-300:] or f"flatpak exit {code}"
-
-
-def allow_roms_path(user_home: str, roms_path: str) -> bool:
-    """The flatpak may read only ``home`` (read-only); grant a ROM folder outside it (SD card)."""
-    real = os.path.realpath(roms_path)
-    if real == user_home or real.startswith(user_home.rstrip("/") + "/"):
-        return False
-    try:
-        return _flatpak(["override", "--user", f"--filesystem={real}:ro", FLATPAK_ID], user_home, 60).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
-
-
-RETRODECK_ID = "net.retrodeck.retrodeck"
-_LAUNCHER_MARK = "# tender-ryubing-launcher"
-_LAUNCHER = f"""#!/bin/bash
-{_LAUNCHER_MARK} (written by Tender's Switch setup; delete to stop using it)
-# RetroDECK 0.10 runs Ryubing only as a component; this one hands the game to
-# the Ryubing flatpak installed on the host.
-# --hide-updates: the in-app updater cannot replace a flatpak, and its prompt
-# crashed 1.3.3 on the Deck when a newer release was out (msu13).
-exec flatpak-spawn --host flatpak run {FLATPAK_ID} --hide-updates --fullscreen "$@"
-"""
-
-
-def retrodeck_launcher_path(user_home: str) -> str:
-    """Host path of RetroDECK's ``/var/data/retrodeck/external_components/ryubing/component_launcher.sh``.
-
-    That is the ``staticpath`` RetroDECK 0.10's ``es_find_rules.xml`` gives
-    ``%EMULATOR_RYUBING%`` (seen on a Deck, 0.10.10b); ``/var/data`` in the
-    sandbox is the app's ``~/.var/app/<id>/data``.
-    """
-    return os.path.join(
-        user_home,
-        ".var",
-        "app",
-        RETRODECK_ID,
-        "data",
-        "retrodeck",
-        "external_components",
-        "ryubing",
-        "component_launcher.sh",
-    )
+        root = os.path.join(work, "squashfs-root", "usr")
+        # Current builds keep the app in usr/lib (usr/bin/Ryujinx is a symlink to it,
+        # distribution/linux/appimage/build-appimage.sh); older ones had it in usr/bin.
+        src = next(
+            (
+                d
+                for d in (os.path.join(root, "lib"), os.path.join(root, "bin"))
+                if os.path.isfile(os.path.join(d, "Ryujinx")) and not os.path.islink(os.path.join(d, "Ryujinx"))
+            ),
+            None,
+        )
+        if r.returncode != 0 or src is None:
+            raise RuntimeError((r.stderr or r.stdout or "no Ryujinx binary in the AppImage").strip()[-200:])
+        dest = os.path.join(comp, "bin")
+        shutil.rmtree(dest, ignore_errors=True)
+        os.rename(src, dest)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    with open(stamp, "w", encoding="utf-8") as f:
+        f.write(want + "\n")
+    return "installed"
 
 
 def install_retrodeck_launcher(user_home: str) -> str:
-    """Make RetroDECK's "Ryubing (Standalone)" start the host flatpak.
+    """Write the component launcher (unless someone else's is there).
 
-    Writes the external-component launcher (unless someone else's is there)
-    and lets RetroDECK talk to the host's flatpak service, which
-    ``flatpak-spawn --host`` needs and RetroDECK does not ask for. Returns
-    ``"installed"``, ``"kept"`` (a launcher not written by Tender) or
-    ``"no_permission"`` (the override failed).
+    Also takes back the ``org.freedesktop.Flatpak`` permission msu12/13 gave
+    RetroDECK for ``flatpak-spawn --host``, which this launcher no longer uses.
+    Returns ``"installed"`` or ``"kept"`` (a launcher not written by Tender).
     """
     path = retrodeck_launcher_path(user_home)
     try:
@@ -209,11 +225,32 @@ def install_retrodeck_launcher(user_home: str) -> str:
         f.write(_LAUNCHER)
     os.chmod(tmp, 0o755)
     os.replace(tmp, path)
-    try:
-        r = _flatpak(["override", "--user", "--talk-name=org.freedesktop.Flatpak", RETRODECK_ID], user_home, 60)
-    except (OSError, subprocess.SubprocessError):
-        return "no_permission"
-    return "installed" if r.returncode == 0 else "no_permission"
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(
+            ["flatpak", "override", "--user", "--no-talk-name=org.freedesktop.Flatpak", RETRODECK_ID],
+            env=_host_env(user_home),
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+    return "installed"
+
+
+def install_default_config(base: str, roms_path: str) -> bool:
+    """Write RetroDECK's Ryubing ``Config.json`` when Ryubing has none yet; returns whether it did."""
+    target = os.path.join(base, "Config.json")
+    if os.path.exists(target):
+        return False
+    with open(_CONFIG_DEFAULTS, encoding="utf-8") as f:
+        cfg = json.load(f)
+    cfg["game_dirs"] = [os.path.join(roms_path, "switch")] if roms_path else []
+    cfg["autoload_dirs"] = []
+    os.makedirs(base, exist_ok=True)
+    tmp = target + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2)
+    os.replace(tmp, target)
+    return True
 
 
 # ── Keys and firmware ────────────────────────────────────────────────
@@ -459,30 +496,32 @@ def setup(
     download_firmware: Callable[..., None],
     report: Callable[[str, str], None] | None = None,
 ) -> dict[str, Any]:
-    """Install Ryubing if missing, then keys, firmware and every downloaded game's update and mod.
+    """Put Ryubing into RetroDECK, then keys, firmware and every downloaded game's update and mod.
 
     *download_firmware* is ``(id, file_name, dest, progress)`` where progress is
     ``(done_bytes, total_bytes)``. *report* gets ``(step, detail)`` as work
-    moves on. Returns ``{success: True, installed, keys, firmware, games}`` or
-    the ``{success: False, reason, message}`` failure shape.
+    moves on. Returns ``{success: True, component, retrodeck, config, keys,
+    firmware, games}`` or the ``{success: False, reason, message}`` failure shape.
     """
     if report is None:
         report = _no_report
     report("check", "")
-    installed = flatpak_installation(user_home)
-    newly = False
-    if installed is None and not os.path.isdir(os.path.join(user_home, ".config", "Ryujinx")):
-        report("flatpak", "")
-        ok, detail = install_flatpak(user_home, lambda line: report("flatpak", line))
-        if not ok:
-            return _fail("install_failed", f"Ryubing 을 설치하지 못했습니다: {detail}")
-        installed, newly = detail, True
+    appimage, skipped = find_appimage(user_home)
+    if appimage is None:
+        hint = f" ({', '.join(skipped)} 는 스팀덱용이 아닙니다)" if skipped else ""
+        return _fail(
+            "no_appimage",
+            "ryujinx.app 에서 Linux x64 AppImage 를 받아 ~/Applications 나 다운로드 폴더에 두세요" + hint + ".",
+        )
+    report("component", os.path.basename(appimage))
+    try:
+        component = install_component(user_home, appimage)
+    except Exception as e:
+        return _fail("install_failed", f"Ryubing 을 RetroDECK 에 넣지 못했습니다: {e}")
+    launcher = install_retrodeck_launcher(user_home)
     base = base_dir(user_home)
     os.makedirs(base, exist_ok=True)
-    if roms_path:
-        allow_roms_path(user_home, roms_path)
-    report("retrodeck", "")
-    launcher = install_retrodeck_launcher(user_home)
+    config = install_default_config(base, roms_path)
 
     report("keys", "")
     try:
@@ -509,7 +548,7 @@ def setup(
             return _fail("bad_keys", "prod.keys 형식이 올바르지 않습니다.")
         firmware = None
         if fw_src:
-            newest = max(fw_src, key=lambda e: [int(x) for x in re.findall(r"\d+", e["file_name"])] or [0])
+            newest = max(fw_src, key=lambda e: _version_key(e["file_name"]) or [0])
             p = os.path.join(work, "firmware.zip")
             report("firmware_download", newest["file_name"])
             download_firmware(int(newest["id"]), newest["file_name"], p, mb)
@@ -524,9 +563,10 @@ def setup(
     games = link_all(os.path.join(roms_path, "switch"), base) if roms_path else []
     return {
         "success": True,
-        "installed": installed or "native",
-        "newly_installed": newly,
+        "appimage": os.path.basename(appimage),
+        "component": component,
         "retrodeck": launcher,
+        "config": config,
         "keys": keys,
         "firmware": firmware,
         "games": games,

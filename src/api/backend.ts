@@ -962,13 +962,14 @@ export type ForkLsfgStatus = { available: boolean; all: boolean; systems: { name
 export type ForkLsfgSetResult = { success: true; enabled: boolean } | { success: false; reason: string; message: string };
 export const getForkLsfg = callable<[], ForkLsfgStatus>("get_fork_lsfg");
 export const setForkLsfg = callable<[string, boolean], ForkLsfgSetResult>("set_fork_lsfg");
-// Fork addition (0.33.1-msu10, progress polling msu11): one-button Switch setup for Ryubing (py_modules/fork_ryubing.py).
+// Fork addition (0.33.1-msu10, progress polling msu11, RetroDECK component msu14): one-button Switch setup for Ryubing (py_modules/fork_ryubing.py).
 export type ForkRyubingResult =
   | {
       success: true;
-      installed: string;
-      newly_installed: boolean;
-      retrodeck: "installed" | "kept" | "no_permission";
+      appimage: string;
+      component: "installed" | "current";
+      retrodeck: "installed" | "kept";
+      config: boolean;
       keys: string[];
       firmware: { name: string; ncas: number } | null;
       games: { title_id: string; update: string | null; mods: string[] }[];
