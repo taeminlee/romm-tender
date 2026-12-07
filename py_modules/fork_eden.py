@@ -67,6 +67,14 @@ d="$(cd "$(dirname "${{BASH_SOURCE[0]}}")" && pwd)"
 exec "$d/app/AppRun" -f -g "$@"
 """
 
+_SLOT_LAUNCHER = f"""#!/bin/bash
+{_LAUNCHER_MARK} (written by Tender's Switch setup into RetroDECK's Ryubing slot; delete to stop using it)
+# RetroDECK 0.10.10b never finds "Eden (Standalone)" (duplicate EDEN find rules), so
+# "Ryubing (Standalone)" starts the Eden unpacked beside this folder instead.
+d="$(cd "$(dirname "${{BASH_SOURCE[0]}}")/../eden" && pwd)"
+exec "$d/app/AppRun" -f -g "$@"
+"""
+
 _home: str | None = None
 
 
@@ -226,22 +234,52 @@ def install_component(user_home: str, appimage: str) -> str:
     return "installed"
 
 
-def install_launcher(user_home: str) -> str:
-    """Write the component launcher unless a foreign one is there; ``"installed"`` or ``"kept"``."""
-    path = launcher_path(user_home)
+def ryubing_slot_path(user_home: str) -> str:
+    """RetroDECK's Ryubing component launcher, which Tender points at Eden (see :func:`install_launcher`)."""
+    return os.path.join(
+        user_home,
+        ".var",
+        "app",
+        RETRODECK_ID,
+        "data",
+        "retrodeck",
+        "external_components",
+        "ryubing",
+        "component_launcher.sh",
+    )
+
+
+def _write_launcher(path: str, body: str, ours: tuple[str, ...]) -> str:
     try:
         with open(path, encoding="utf-8") as f:
-            if _LAUNCHER_MARK not in f.read():
-                return "kept"
+            current = f.read()
+        if not any(m in current for m in ours):
+            return "kept"
     except OSError:
         pass
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        f.write(_LAUNCHER)
+        f.write(body)
     os.chmod(tmp, 0o755)
     os.replace(tmp, path)
     return "installed"
+
+
+def install_launcher(user_home: str) -> str:
+    """Make RetroDECK start Eden; returns ``"installed"`` or ``"kept"`` for the launcher RetroDECK actually uses.
+
+    RetroDECK 0.10.10b cannot start "Eden (Standalone)": its ``es_find_rules.xml``
+    has two ``EDEN`` emulator entries, and ``run_game.sh``'s ``find_emulator``
+    pipes both through ``xmllint --xpath … -``, which rejects two root elements
+    ("Extra content at the end of the document"), so no path is ever found.
+    The single ``RYUBING`` entry works, so its component launcher (which Tender
+    wrote for Ryubing in msu10-17) now starts Eden; the ``eden`` launcher is
+    written too, for a RetroDECK that fixes the lookup. A launcher Tender did
+    not write is left alone.
+    """
+    _write_launcher(launcher_path(user_home), _LAUNCHER, (_LAUNCHER_MARK,))
+    return _write_launcher(ryubing_slot_path(user_home), _SLOT_LAUNCHER, (_LAUNCHER_MARK, "# tender-ryubing-launcher"))
 
 
 # ── Eden's settings: [Paths] only ────────────────────────────────────

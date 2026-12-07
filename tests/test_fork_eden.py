@@ -113,6 +113,19 @@ def test_install_component_and_launcher(tmp_path, fake_extract):
     assert fork_eden.install_launcher(str(tmp_path)) == "installed"
     with open(fork_eden.launcher_path(str(tmp_path))) as f:
         assert 'exec "$d/app/AppRun" -f -g "$@"' in f.read()
+    with open(fork_eden.ryubing_slot_path(str(tmp_path))) as f:
+        slot = f.read()
+    assert '/../eden" && pwd)' in slot and 'exec "$d/app/AppRun" -f -g "$@"' in slot
+
+
+def test_ryubing_slot_takes_over_tenders_ryubing_launcher_only(tmp_path):
+    slot = fork_eden.ryubing_slot_path(str(tmp_path))
+    os.makedirs(os.path.dirname(slot))
+    pathlib.Path(slot).write_text("#!/bin/bash\n# tender-ryubing-launcher (test5: headless)\nexec x\n")
+    assert fork_eden.install_launcher(str(tmp_path)) == "installed"
+    pathlib.Path(slot).write_text("#!/bin/bash\nexec my-own\n")
+    assert fork_eden.install_launcher(str(tmp_path)) == "kept"
+    assert "my-own" in pathlib.Path(slot).read_text()
 
 
 def test_paths_created_then_extended(tmp_path):

@@ -9,7 +9,7 @@ import { PanelSection, PanelSectionRow, ButtonItem, Field } from "@decky/ui";
 import { getForkEdenProgress, setupForkEden, ForkEdenProgress, ForkEdenResult } from "../api/backend";
 
 const IDLE_TEXT =
-  "Eden 을 받아 RetroDECK 에 넣고, RomM 의 스위치 키·펌웨어와 받은 게임의 업데이트·한글패치를 연결합니다. 코어는 Eden (Standalone) 을 고르세요.";
+  "Eden 을 받아 RetroDECK 에 넣고, RomM 의 스위치 키·펌웨어와 받은 게임의 업데이트·한글패치를 연결합니다. 코어는 Ryubing (Standalone) 을 고르세요 (RetroDECK 버그로 그 자리에서 Eden 이 켜집니다).";
 
 const STEP_TEXT: Record<string, string> = {
   check: "Eden 확인 중…",
@@ -27,7 +27,7 @@ function resultText(r: ForkEdenResult): string {
   if (!r.success) return r.message;
   return [
     `Eden ${r.appimage.replace(/\.AppImage$/i, "")} ${r.component === "installed" ? "넣음" : "그대로"}`,
-    r.launcher === "kept" ? "직접 둔 실행기 유지" : "RetroDECK 연결됨",
+    r.launcher === "kept" ? "직접 둔 실행기 유지" : "코어: Ryubing (Standalone) 으로 실행",
     `키 ${r.keys.length}개`,
     r.firmware ? `펌웨어 ${r.firmware.name}` : "펌웨어 없음(서버에 zip 없음)",
     `한글패치 ${r.games.length}개`,

@@ -57,6 +57,32 @@ def _processes() -> str:
     return "\n".join(out) or "(none)"
 
 
+def _ini_section(path: str, name: str) -> str:
+    out, inside = [], False
+    for line in _read(path).splitlines():
+        s = line.strip()
+        if s.startswith("[") and s.endswith("]"):
+            inside = s[1:-1] == name
+        elif inside:
+            out.append(line)
+    return "\n".join(out)
+
+
+def _listing(data: str) -> str:
+    keys = os.path.join(data, "keys")
+    reg = os.path.join(data, "nand", "system", "Contents", "registered")
+    load = os.path.join(data, "load")
+    rows = [
+        "keys: " + (" ".join(sorted(os.listdir(keys))) if os.path.isdir(keys) else "(none)"),
+        "firmware ncas: " + (str(len(os.listdir(reg))) if os.path.isdir(reg) else "(none)"),
+    ]
+    if os.path.isdir(load):
+        rows.extend(
+            f"load/{t}: {' '.join(sorted(os.listdir(os.path.join(load, t))))}" for t in sorted(os.listdir(load))
+        )
+    return "\n".join(rows)
+
+
 def _ryubing_config(path: str) -> str:
     try:
         with open(path, encoding="utf-8") as f:
@@ -102,8 +128,15 @@ def collect(user_home: str, plugin_version: str, roms_path: str) -> str:
         ("memory", "\n".join(_read("/proc/meminfo").splitlines()[:6])),
         ("lsfg-systems", _read(os.path.join(user_home, ".config", "romm-tender", "lsfg-systems"))),
         ("~/lsfg", "\n".join(_read(os.path.join(user_home, "lsfg")).splitlines()[:40])),
+        (
+            "eden component",
+            _read(os.path.join(rd, "data", "retrodeck", "external_components", "eden", "component_version")).strip(),
+        ),
+        ("eden launcher (ryubing slot)", _read(os.path.join(comp, "component_launcher.sh"))),
+        ("eden qt-config [Paths]", _ini_section(os.path.join(rd, "config", "eden", "qt-config.ini"), "Paths")),
+        ("eden log", _tail(os.path.join(rd, "data", "eden", "log", "eden_log.txt"), 300)),
+        ("eden keys/firmware", _listing(os.path.join(rd, "data", "eden"))),
         ("ryubing component", _read(os.path.join(comp, "component_version")).strip()),
-        ("ryubing launcher", _read(os.path.join(comp, "component_launcher.sh"))),
         ("ryubing config", _ryubing_config(os.path.join(ryu, "Config.json"))),
         ("ryubing last-launch.log", _tail(os.path.join(comp, "last-launch.log"), 60)),
         ("ryubing last-launch.out", _tail(os.path.join(comp, "last-launch.out"), 200, ("LogValueChange",))),
