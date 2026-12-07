@@ -35,6 +35,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import threading
 import zipfile
 from typing import TYPE_CHECKING, Any
 
@@ -101,19 +102,46 @@ def flatpak_installation(user_home: str) -> str | None:
     return None
 
 
-def install_flatpak(user_home: str) -> tuple[bool, str]:
-    """Install Ryubing from Flathub: system-wide first (what Discover does), else per user."""
+def install_flatpak(user_home: str, report: Callable[[str], None] | None = None) -> tuple[bool, str]:
+    """Install Ryubing from Flathub for this user.
+
+    Per user, never ``--system``: a system install asks polkit for the admin
+    password, and Game Mode has no agent to show that prompt, so the install
+    waits until it times out (msu10). The output is streamed to *report* so
+    the panel can show the download moving.
+    """
     try:
-        r = _flatpak(["install", "--system", "-y", "--noninteractive", "flathub", FLATPAK_ID], user_home, 1800)
-        if r.returncode == 0:
-            return True, "system"
         _flatpak(["remote-add", "--user", "--if-not-exists", "flathub", FLATHUB_REPO], user_home, 120)
-        r = _flatpak(["install", "--user", "-y", "--noninteractive", "flathub", FLATPAK_ID], user_home, 1800)
-        if r.returncode == 0:
-            return True, "user"
-        return False, (r.stderr or r.stdout).strip()[-300:]
-    except (OSError, subprocess.SubprocessError) as e:
+        proc = subprocess.Popen(
+            ["flatpak", "install", "--user", "-y", "--noninteractive", "flathub", FLATPAK_ID],
+            env=_host_env(user_home),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            text=True,
+        )
+    except OSError as e:
         return False, str(e)
+    tail: list[str] = []
+    assert proc.stdout is not None
+    buf = ""
+    while True:
+        ch = proc.stdout.read(1)
+        if not ch:
+            break
+        if ch in "\r\n":
+            line = buf.strip()
+            buf = ""
+            if line:
+                tail = [*tail, line][-5:]
+                if report:
+                    report(line[-120:])
+        else:
+            buf += ch
+    code = proc.wait()
+    if code == 0:
+        return True, "user"
+    return False, " / ".join(tail)[-300:] or f"flatpak exit {code}"
 
 
 def allow_roms_path(user_home: str, roms_path: str) -> bool:
@@ -359,21 +387,32 @@ def link_downloaded_game(game_dir: str, logger: Any = None) -> None:
 # ── The setup button ─────────────────────────────────────────────────
 
 
+def _no_report(step: str, detail: str) -> None:
+    """Default for :func:`setup`'s *report*."""
+
+
 def setup(
     user_home: str,
     roms_path: str,
     list_firmware: Callable[[], list[dict[str, Any]]],
-    download_firmware: Callable[[int, str, str], None],
+    download_firmware: Callable[..., None],
+    report: Callable[[str, str], None] | None = None,
 ) -> dict[str, Any]:
     """Install Ryubing if missing, then keys, firmware and every downloaded game's update and mod.
 
-    Returns ``{success: True, installed, keys, firmware, games}`` or the
-    ``{success: False, reason, message}`` failure shape.
+    *download_firmware* is ``(id, file_name, dest, progress)`` where progress is
+    ``(done_bytes, total_bytes)``. *report* gets ``(step, detail)`` as work
+    moves on. Returns ``{success: True, installed, keys, firmware, games}`` or
+    the ``{success: False, reason, message}`` failure shape.
     """
+    if report is None:
+        report = _no_report
+    report("check", "")
     installed = flatpak_installation(user_home)
     newly = False
     if installed is None and not os.path.isdir(os.path.join(user_home, ".config", "Ryujinx")):
-        ok, detail = install_flatpak(user_home)
+        report("flatpak", "")
+        ok, detail = install_flatpak(user_home, lambda line: report("flatpak", line))
         if not ok:
             return _fail("install_failed", f"Ryubing 을 설치하지 못했습니다: {detail}")
         installed, newly = detail, True
@@ -382,6 +421,7 @@ def setup(
     if roms_path:
         allow_roms_path(user_home, roms_path)
 
+    report("keys", "")
     try:
         entries = [e for e in list_firmware() if str(e.get("file_path", "")).rstrip("/").endswith("/switch")]
     except Exception as e:
@@ -391,12 +431,15 @@ def setup(
     if not any(e["file_name"] == "prod.keys" for e in keys_src):
         return _fail("no_keys", "RomM 에 스위치 prod.keys 가 없습니다. 서버의 bios/switch 에 올려 주세요.")
 
+    def mb(done: int, total: int) -> None:
+        report("firmware_download", f"{done // 1048576} / {total // 1048576} MB" if total else f"{done // 1048576} MB")
+
     work = tempfile.mkdtemp(prefix=".tender-switch-", dir=base)
     try:
         paths = []
         for e in keys_src:
             p = os.path.join(work, os.path.basename(e["file_name"]))
-            download_firmware(int(e["id"]), e["file_name"], p)
+            download_firmware(int(e["id"]), e["file_name"], p, None)
             paths.append(p)
         keys = install_keys(paths, base)
         if "prod.keys" not in keys:
@@ -405,13 +448,16 @@ def setup(
         if fw_src:
             newest = max(fw_src, key=lambda e: [int(x) for x in re.findall(r"\d+", e["file_name"])] or [0])
             p = os.path.join(work, "firmware.zip")
-            download_firmware(int(newest["id"]), newest["file_name"], p)
+            report("firmware_download", newest["file_name"])
+            download_firmware(int(newest["id"]), newest["file_name"], p, mb)
+            report("firmware_install", newest["file_name"])
             firmware = {"name": newest["file_name"], "ncas": install_firmware_zip(p, base)}
     except Exception as e:
         return _fail("install_failed", f"키·펌웨어를 설치하지 못했습니다: {e}")
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
+    report("games", "")
     games = link_all(os.path.join(roms_path, "switch"), base) if roms_path else []
     return {
         "success": True,
@@ -421,3 +467,39 @@ def setup(
         "firmware": firmware,
         "games": games,
     }
+
+
+# ── Running it in the background ─────────────────────────────────────
+# The first run downloads the flatpak runtime and a ~340 MB firmware zip, far
+# longer than a panel should sit on one call; the panel polls progress() instead.
+
+_lock = threading.Lock()
+_state: dict[str, Any] = {"running": False, "step": "", "detail": "", "result": None}
+
+
+def progress() -> dict[str, Any]:
+    with _lock:
+        return dict(_state)
+
+
+def start_setup(*args: Any) -> dict[str, Any]:
+    """Start :func:`setup` on a worker thread unless one is already running; returns progress()."""
+    with _lock:
+        if _state["running"]:
+            return dict(_state)
+        _state.update(running=True, step="check", detail="", result=None)
+
+    def report(step: str, detail: str) -> None:
+        with _lock:
+            _state.update(step=step, detail=detail)
+
+    def run() -> None:
+        try:
+            result = setup(*args, report=report)
+        except Exception as e:  # the panel must always get an answer
+            result = _fail("install_failed", f"설정 중 오류: {e}")
+        with _lock:
+            _state.update(running=False, result=result)
+
+    threading.Thread(target=run, name="tender-ryubing-setup", daemon=True).start()
+    return progress()

@@ -962,7 +962,7 @@ export type ForkLsfgStatus = { available: boolean; all: boolean; systems: { name
 export type ForkLsfgSetResult = { success: true; enabled: boolean } | { success: false; reason: string; message: string };
 export const getForkLsfg = callable<[], ForkLsfgStatus>("get_fork_lsfg");
 export const setForkLsfg = callable<[string, boolean], ForkLsfgSetResult>("set_fork_lsfg");
-// Fork addition (0.33.1-msu10): one-button Switch setup for Ryubing (py_modules/fork_ryubing.py).
+// Fork addition (0.33.1-msu10, progress polling msu11): one-button Switch setup for Ryubing (py_modules/fork_ryubing.py).
 export type ForkRyubingResult =
   | {
       success: true;
@@ -973,7 +973,9 @@ export type ForkRyubingResult =
       games: { title_id: string; update: string | null; mods: string[] }[];
     }
   | { success: false; reason: string; message: string };
-export const setupForkRyubing = callable<[], ForkRyubingResult>("setup_fork_ryubing");
+export type ForkRyubingProgress = { running: boolean; step: string; detail: string; result: ForkRyubingResult | null };
+export const setupForkRyubing = callable<[], ForkRyubingProgress>("setup_fork_ryubing");
+export const getForkRyubingProgress = callable<[], ForkRyubingProgress>("get_fork_ryubing_progress");
 export const getRomMetadata = callable<[number], RomMetadata>("get_rom_metadata");
 export const getMetadataCachePage = callable<[number, number], { items: Record<string, RomMetadata>; total: number }>(
   "get_metadata_cache_page",

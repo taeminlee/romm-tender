@@ -1,8 +1,10 @@
 """Fork addition: fork_ryubing puts Switch keys, firmware, updates and mods where Ryubing reads them."""
 
+import io
 import json
 import os
 import struct
+import threading
 import zipfile
 
 import fork_ryubing
@@ -169,7 +171,7 @@ def _server(tmp_path):
     ]
     by_id = {e["id"]: e for e in entries}
 
-    def download(fid, name, dest):
+    def download(fid, name, dest, progress=None):
         assert by_id[fid]["file_name"] == name
         with open(src / name, "rb") as s, open(dest, "wb") as d:
             d.write(s.read())
@@ -197,7 +199,9 @@ def test_setup_installs_everything(tmp_path, monkeypatch):
 def test_setup_installs_flatpak_when_missing(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(fork_ryubing, "flatpak_installation", lambda home: None)
-    monkeypatch.setattr(fork_ryubing, "install_flatpak", lambda home: (calls.append(home), (True, "user"))[1])
+    monkeypatch.setattr(
+        fork_ryubing, "install_flatpak", lambda home, report=None: (calls.append(home), (True, "user"))[1]
+    )
     monkeypatch.setattr(fork_ryubing, "allow_roms_path", lambda home, roms: False)
     listing, download = _server(tmp_path)
     r = fork_ryubing.setup(str(tmp_path / "home"), "", listing, download)
@@ -213,7 +217,7 @@ def test_setup_fails_without_keys_on_server(tmp_path, monkeypatch):
 
 def test_setup_reports_failed_flatpak_install(tmp_path, monkeypatch):
     monkeypatch.setattr(fork_ryubing, "flatpak_installation", lambda home: None)
-    monkeypatch.setattr(fork_ryubing, "install_flatpak", lambda home: (False, "no network"))
+    monkeypatch.setattr(fork_ryubing, "install_flatpak", lambda home, report=None: (False, "no network"))
     r = fork_ryubing.setup(str(tmp_path), "", list, lambda *a: None)
     assert r == {"success": False, "reason": "install_failed", "message": "Ryubing 을 설치하지 못했습니다: no network"}
 
@@ -224,3 +228,44 @@ def test_download_hook_never_raises(tmp_path, monkeypatch):
     monkeypatch.setattr(fork_ryubing, "install_mod_zip", lambda *a: (_ for _ in ()).throw(OSError("disk full")))
     fork_ryubing.link_downloaded_game(str(game))
     fork_ryubing.link_downloaded_game(str(tmp_path / "missing"))
+
+
+def test_start_setup_runs_in_background_and_reports_steps(tmp_path, monkeypatch):
+    monkeypatch.setattr(fork_ryubing, "flatpak_installation", lambda home: "user")
+    monkeypatch.setattr(fork_ryubing, "allow_roms_path", lambda home, roms: False)
+    listing, download = _server(tmp_path)
+    seen = []
+
+    def download_with_progress(fid, name, dest, progress=None):
+        download(fid, name, dest)
+        if progress:
+            progress(5 * 1048576, 10 * 1048576)
+            seen.append(fork_ryubing.progress()["detail"])
+
+    first = fork_ryubing.start_setup(str(tmp_path / "home"), "", listing, download_with_progress)
+    assert first["running"] is True
+    for t in list(threading.enumerate()):
+        if t.name == "tender-ryubing-setup":
+            t.join(10)
+    done = fork_ryubing.progress()
+    assert done["running"] is False and done["result"]["success"] is True
+    assert seen == ["5 / 10 MB"]
+
+
+def test_install_flatpak_is_per_user_and_streams_output(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(fork_ryubing, "_flatpak", lambda args, home, timeout: calls.append(args))
+
+    class Proc:
+        def __init__(self, argv, **kw):
+            calls.append(argv)
+            self.stdout = io.StringIO("Installing 1/2\rInstalling 2/2\nDone\n")
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(fork_ryubing.subprocess, "Popen", Proc)
+    lines = []
+    assert fork_ryubing.install_flatpak(str(tmp_path), lines.append) == (True, "user")
+    assert "--user" in calls[1] and "--system" not in calls[1]
+    assert lines == ["Installing 1/2", "Installing 2/2", "Done"]

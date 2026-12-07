@@ -1,6 +1,7 @@
 import asyncio
 import os
 import sys
+import urllib.parse
 from dataclasses import asdict
 from typing import Any, cast
 
@@ -334,19 +335,25 @@ class Plugin:
         )
 
     async def setup_fork_ryubing(self):
-        """Fork addition: install Ryubing, Switch keys/firmware from RomM, and link downloaded games.
+        """Fork addition: start the Switch setup for Ryubing in the background (see ``fork_ryubing``).
 
-        See ``fork_ryubing.setup``. Returns ``{success: True, installed, newly_installed,
-        keys, firmware, games}`` or ``{success: False, reason, message}``.
+        Returns ``fork_ryubing.progress()``: ``{running, step, detail, result}``;
+        ``result`` is ``fork_ryubing.setup``'s answer once ``running`` is false.
         """
         api = self._firmware_service._config.romm_api
-        return await asyncio.to_thread(
-            fork_ryubing.setup,
-            decky.DECKY_USER_HOME,
-            self._retrodeck_paths.roms_path(),
-            api.list_firmware,
-            api.download_firmware,
+        client = api._client
+
+        def download(firmware_id, file_name, dest, progress):
+            quoted = urllib.parse.quote(file_name, safe="")
+            client.download(f"/api/firmware/{firmware_id}/content/{quoted}", dest, progress)
+
+        return fork_ryubing.start_setup(
+            decky.DECKY_USER_HOME, self._retrodeck_paths.roms_path(), api.list_firmware, download
         )
+
+    async def get_fork_ryubing_progress(self):
+        """Fork addition: where the background Switch setup is (``fork_ryubing.progress``)."""
+        return fork_ryubing.progress()
 
     async def get_fork_lsfg(self):
         """Fork addition: per-system frame generation switches (see ``fork_lsfg``)."""

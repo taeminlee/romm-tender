@@ -95,6 +95,9 @@ vi.mock("./settings/AdvancedSection", () => ({
 vi.mock("./ForkLsfgSystems", () => ({
   ForkLsfgSystems: () => createElement("div", { "data-testid": "fork-lsfg" }),
 }));
+vi.mock("./ForkRyubingSetup", () => ({
+  ForkRyubingSetup: () => createElement("div", { "data-testid": "fork-ryubing" }),
+}));
 vi.mock("./ForkForceUpdate", () => ({
   ForkForceUpdate: () => createElement("div", { "data-testid": "fork-force-update" }),
 }));
