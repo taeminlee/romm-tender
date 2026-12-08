@@ -257,11 +257,23 @@ def _retroarch_parts(user_home: str, roms_path: str) -> list[tuple[str, str]]:
     parts = [
         ("retroarch.cfg (selected)", _cfg_lines(os.path.join(ra, "retroarch.cfg"), _RA_KEYS)),
         ("retroarch core options np2kai_", _cfg_lines(os.path.join(ra, "retroarch-core-options.cfg"), ("np2kai_",))),
+        (
+            "pc98 remap",
+            _cfg_lines(
+                os.path.join(ra, "config", "remaps", "Neko Project II kai", "Neko Project II kai.rmp"), ("input_",)
+            ),
+        ),
         ("pc98 bios", _file_listing((os.path.join(ra, "system", "np2kai"), os.path.join(bios, "np2kai")))),
     ]
     parts.extend(
         (f"retroarch log {os.path.basename(log)}", _tail(log, 300))
-        for log in _newest(os.path.join(ra, "logs", "*.log"), 2)
+        # retroarch.cfg's log_dir is ~/retrodeck/logs in RetroDECK; older setups used RetroArch's own logs folder.
+        for log in sorted(
+            _newest(os.path.join(user_home, "retrodeck", "logs", "retroarch*.log"), 2)
+            + _newest(os.path.join(ra, "logs", "*.log"), 2),
+            key=os.path.getmtime,
+            reverse=True,
+        )[:2]
     )
     if roms_path:
         for system in ("pc98", "switch"):

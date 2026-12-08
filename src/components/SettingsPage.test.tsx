@@ -98,6 +98,9 @@ vi.mock("./ForkLsfgSystems", () => ({
 vi.mock("./ForkEdenSetup", () => ({
   ForkEdenSetup: () => createElement("div", { "data-testid": "fork-eden" }),
 }));
+vi.mock("./ForkPc98Setup", () => ({
+  ForkPc98Setup: () => createElement("div", { "data-testid": "fork-pc98" }),
+}));
 vi.mock("./ForkDiagSend", () => ({
   ForkDiagSend: () => createElement("div", { "data-testid": "fork-diag" }),
 }));

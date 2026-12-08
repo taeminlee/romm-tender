@@ -72,6 +72,7 @@ import { ForkShaderInstall } from "./ForkShaderInstall";
 import { ForkLsfgSystems } from "./ForkLsfgSystems";
 import { ForkForceUpdate } from "./ForkForceUpdate";
 import { ForkEdenSetup } from "./ForkEdenSetup";
+import { ForkPc98Setup } from "./ForkPc98Setup";
 import { ForkDiagSend } from "./ForkDiagSend";
 import { LibrarySection, AUTO_REGION, DEFAULT_REGION_LABEL } from "./settings/LibrarySection";
 import { showPreferredRegionModal } from "./settings/PreferredRegionModal";
@@ -673,6 +674,7 @@ export const SettingsPage: FC<SettingsPageProps> = ({ onBack, section }) => {
             <ForkShaderInstall />
             <ForkLsfgSystems />
             <ForkEdenSetup />
+            <ForkPc98Setup />
             <ForkDiagSend />
             <ForkForceUpdate />
           </>

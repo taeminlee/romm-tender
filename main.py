@@ -13,6 +13,7 @@ import decky
 import fork_diag
 import fork_eden
 import fork_lsfg
+import fork_pc98
 import fork_ryubing
 import fork_shaders
 from bootstrap import (
@@ -387,6 +388,10 @@ class Plugin:
     async def get_fork_eden_progress(self):
         """Fork addition: where the background Eden setup is (``fork_eden.progress``)."""
         return fork_eden.progress()
+
+    async def setup_fork_pc98(self):
+        """Fork addition: set np2kai (PC-98) speed, pad-to-key mapping and remap (``fork_pc98``)."""
+        return await asyncio.to_thread(fork_pc98.setup, decky.DECKY_USER_HOME)
 
     async def get_fork_ra_logging(self):
         """Fork addition: whether RetroArch writes a verbose log file (``fork_diag``)."""

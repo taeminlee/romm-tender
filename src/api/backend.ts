@@ -959,7 +959,8 @@ export type ForkShaderResult =
 export const installForkShaders = callable<[], ForkShaderResult>("install_fork_shaders");
 // Fork addition (0.33.1-msu8): per-system frame generation switches (py_modules/fork_lsfg.py).
 export type ForkLsfgStatus = { available: boolean; all: boolean; systems: { name: string; enabled: boolean }[] };
-export type ForkLsfgSetResult = { success: true; enabled: boolean } | { success: false; reason: string; message: string };
+export type ForkLsfgSetResult =
+  { success: true; enabled: boolean } | { success: false; reason: string; message: string };
 export const getForkLsfg = callable<[], ForkLsfgStatus>("get_fork_lsfg");
 export const setForkLsfg = callable<[string, boolean], ForkLsfgSetResult>("set_fork_lsfg");
 // Fork addition (0.33.1-msu10, progress polling msu11, RetroDECK component msu14): one-button Switch setup for Ryubing (py_modules/fork_ryubing.py).
@@ -997,11 +998,15 @@ export type ForkEdenProgress = { running: boolean; step: string; detail: string;
 export const setupForkEden = callable<[], ForkEdenProgress>("setup_fork_eden");
 export const getForkEdenProgress = callable<[], ForkEdenProgress>("get_fork_eden_progress");
 // Fork addition (0.33.1-msu17): diagnostic bundle to the RomM server's add-on (py_modules/fork_diag.py).
-export type ForkDiagResult = { success: true; saved: string; bytes: number } | { success: false; reason: string; message: string };
+export type ForkDiagResult =
+  { success: true; saved: string; bytes: number } | { success: false; reason: string; message: string };
 export const sendForkDiag = callable<[], ForkDiagResult>("send_fork_diag");
 // Fork addition (0.33.1-msu24): RetroArch's verbose file log, for the diagnostics (py_modules/fork_diag.py).
+export type ForkPc98Result = { success: boolean; message?: string; options?: number };
+export const setupForkPc98 = callable<[], ForkPc98Result>("setup_fork_pc98");
 export const getForkRaLogging = callable<[], { enabled: boolean }>("get_fork_ra_logging");
-export type ForkRaLoggingResult = { success: true; enabled: boolean } | { success: false; reason: string; message: string };
+export type ForkRaLoggingResult =
+  { success: true; enabled: boolean } | { success: false; reason: string; message: string };
 export const setForkRaLogging = callable<[boolean], ForkRaLoggingResult>("set_fork_ra_logging");
 export const getRomMetadata = callable<[number], RomMetadata>("get_rom_metadata");
 export const getMetadataCachePage = callable<[number, number], { items: Record<string, RomMetadata>; total: number }>(
