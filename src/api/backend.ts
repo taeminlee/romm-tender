@@ -986,6 +986,7 @@ export type ForkEdenResult =
       downloaded: boolean;
       component: "installed" | "current";
       launcher: "installed" | "kept";
+      sleep: boolean;
       config: "created" | "added" | "present" | "skipped";
       keys: string[];
       firmware: { name: string; ncas: number } | null;

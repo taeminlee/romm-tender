@@ -28,6 +28,7 @@ function resultText(r: ForkEdenResult): string {
   return [
     `Eden ${r.appimage.replace(/\.AppImage$/i, "")} ${r.component === "installed" ? "넣음" : "그대로"}`,
     r.launcher === "kept" ? "직접 둔 실행기 유지" : "코어: Ryubing (Standalone) 으로 실행",
+    r.sleep ? "잠자기 대응" : "잠자기 대응 실패",
     `키 ${r.keys.length}개`,
     r.firmware ? `펌웨어 ${r.firmware.name}` : "펌웨어 없음(서버에 zip 없음)",
     `한글패치 ${r.games.length}개`,

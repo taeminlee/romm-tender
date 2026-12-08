@@ -59,6 +59,8 @@ def fake_extract(monkeypatch):
 
     def run(argv, **kw):
         calls.append(argv)
+        if argv[0] == "flatpak":
+            return _Done()
         root = os.path.join(kw["cwd"], "squashfs-root")
         os.makedirs(os.path.join(root, "bin"))
         with open(os.path.join(root, "AppRun"), "w") as f:
@@ -109,7 +111,7 @@ def test_install_component_and_launcher(tmp_path, fake_extract):
     assert fork_eden.install_component(str(tmp_path), img) == "installed"
     assert fork_eden.is_installed(str(tmp_path))
     assert fork_eden.install_component(str(tmp_path), img) == "current"
-    assert len(fake_extract) == 1
+    assert len([c for c in fake_extract if c[0] != "flatpak"]) == 1
     assert fork_eden.install_launcher(str(tmp_path)) == "installed"
     with open(fork_eden.launcher_path(str(tmp_path))) as f:
         assert 'exec "$d/app/AppRun" -f -g "$@"' in f.read()
@@ -213,7 +215,14 @@ def test_setup_downloads_eden_when_missing_and_installs_everything(tmp_path, fak
     listing, download = _server(tmp_path)
     r = fork_eden.setup(str(home), str(roms), listing, download)
     assert r["success"] is True and r["downloaded"] is True
-    assert (r["component"], r["launcher"], r["config"]) == ("installed", "installed", "created")
+    assert (r["component"], r["launcher"], r["config"], r["sleep"]) == ("installed", "installed", "created", True)
+    assert [
+        "flatpak",
+        "override",
+        "--user",
+        "--system-talk-name=org.freedesktop.login1",
+        "net.retrodeck.retrodeck",
+    ] in fake_extract
     assert r["keys"] == ["prod.keys"] and r["firmware"]["ncas"] == 1
     assert r["games"] == [{"title_id": BASE_TID, "mods": ["Korean"]}]
 

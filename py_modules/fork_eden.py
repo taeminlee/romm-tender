@@ -282,6 +282,28 @@ def install_launcher(user_home: str) -> str:
     return _write_launcher(ryubing_slot_path(user_home), _SLOT_LAUNCHER, (_LAUNCHER_MARK, "# tender-ryubing-launcher"))
 
 
+def allow_sleep_signal(user_home: str) -> bool:
+    """Let RetroDECK hear logind's PrepareForSleep, so Eden pauses before the Deck sleeps.
+
+    Eden pauses on ``org.freedesktop.login1.Manager.PrepareForSleep(true)`` and
+    resumes on ``false`` (``MainWindow::SetupPrepareForSleep``), but RetroDECK's
+    sandbox has no system bus ("QDBusConnection system bus is not connected" in
+    the log), so it kept running through sleep and froze on wake (seen on the
+    Deck). This grants only that one system-bus name, per user.
+    """
+    try:
+        r = subprocess.run(
+            ["flatpak", "override", "--user", "--system-talk-name=org.freedesktop.login1", RETRODECK_ID],
+            env=_ryu._host_env(user_home),
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0
+
+
 # ── Eden's settings: [Paths] only ────────────────────────────────────
 
 
@@ -541,6 +563,7 @@ def setup(
     except Exception as e:
         return _fail("install_failed", f"Eden 을 RetroDECK 에 넣지 못했습니다: {e}")
     launcher = install_launcher(user_home)
+    sleep = allow_sleep_signal(user_home)
     data = data_dir(user_home)
     os.makedirs(data, exist_ok=True)
     config = ensure_paths(config_path(user_home), os.path.join(roms_path, "switch")) if roms_path else "skipped"
@@ -591,6 +614,7 @@ def setup(
         "downloaded": downloaded,
         "component": component,
         "launcher": launcher,
+        "sleep": sleep,
         "config": config,
         "keys": keys,
         "firmware": firmware,
