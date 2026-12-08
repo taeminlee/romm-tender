@@ -388,15 +388,21 @@ class Plugin:
         """Fork addition: where the background Eden setup is (``fork_eden.progress``)."""
         return fork_eden.progress()
 
+    async def get_fork_ra_logging(self):
+        """Fork addition: whether RetroArch writes a verbose log file (``fork_diag``)."""
+        return {"enabled": await asyncio.to_thread(fork_diag.retroarch_logging, decky.DECKY_USER_HOME)}
+
+    async def set_fork_ra_logging(self, enabled):
+        """Fork addition: turn RetroArch's verbose file log on or off in RetroDECK's retroarch.cfg."""
+        return await asyncio.to_thread(fork_diag.set_retroarch_logging, decky.DECKY_USER_HOME, bool(enabled))
+
     async def get_fork_ryubing_progress(self):
         """Fork addition: where the background Switch setup is (``fork_ryubing.progress``)."""
         return fork_ryubing.progress()
 
     async def get_fork_lsfg(self):
         """Fork addition: per-system frame generation switches (see ``fork_lsfg``)."""
-        return await asyncio.to_thread(
-            fork_lsfg.status, decky.DECKY_USER_HOME, self._retrodeck_paths.roms_path()
-        )
+        return await asyncio.to_thread(fork_lsfg.status, decky.DECKY_USER_HOME, self._retrodeck_paths.roms_path())
 
     async def set_fork_lsfg(self, system, enabled):
         """Fork addition: turn frame generation on or off for one RetroDECK system."""

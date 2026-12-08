@@ -897,6 +897,8 @@ _MIGRATION_BLOCKED_WHITELIST: set[str] = {
     "get_fork_ryubing_progress",  # fork addition: reads in-memory setup progress only
     "setup_fork_eden",  # fork addition: writes Eden/RetroDECK component folders only, no plugin data
     "get_fork_eden_progress",  # fork addition: reads in-memory setup progress only
+    "get_fork_ra_logging",  # fork addition: reads retroarch.cfg only
+    "set_fork_ra_logging",  # fork addition: writes three log keys in retroarch.cfg only, no plugin data
     "send_fork_diag",  # fork addition: reads logs and posts them to the RomM server, no plugin data
     # Read-only library / sync state queries.
     "get_cached_game_detail",

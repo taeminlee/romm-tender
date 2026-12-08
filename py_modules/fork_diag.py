@@ -14,6 +14,7 @@ password, and the text goes only to the user's own server.
 from __future__ import annotations
 
 import glob
+import hashlib
 import json
 import os
 import platform
@@ -157,6 +158,118 @@ def plugin_version(plugin_dir: str) -> str:
         return "?"
 
 
+# ── RetroArch (RetroDECK) ────────────────────────────────────────────
+# RetroDECK keeps RetroArch's settings in $XDG_CONFIG_HOME/retroarch and ships
+# log_to_file = "false" (RetroDECK/components retroarch/rd_assets/rd_config), so
+# a core's own errors reach a file only while the switch below is on.
+
+_RA_KEYS = (
+    "log_",
+    "frontend_log_level",
+    "libretro_log_level",
+    "system_directory",
+    "video_driver",
+    "video_refresh_rate",
+    "video_vsync",
+    "video_frame_delay",
+    "audio_driver",
+    "input_driver",
+    "video_fullscreen",
+    "menu_driver",
+    "core_options_path",
+    "game_specific_options",
+    "savefile_directory",
+    "savestate_directory",
+)
+_RA_LOGGING = {"log_to_file": "true", "log_verbosity": "true", "log_to_file_timestamp": "true"}
+_RA_QUIET = {"log_to_file": "false", "log_verbosity": "false", "log_to_file_timestamp": "false"}
+
+
+def retroarch_dir(user_home: str) -> str:
+    return os.path.join(user_home, ".var", "app", "net.retrodeck.retrodeck", "config", "retroarch")
+
+
+def _cfg_lines(path: str, prefixes: tuple[str, ...]) -> str:
+    return "\n".join(ln for ln in _read(path).splitlines() if ln.split("=", 1)[0].strip().startswith(prefixes))
+
+
+def retroarch_logging(user_home: str) -> bool:
+    """Whether RetroArch writes its log to a file."""
+    cfg = os.path.join(retroarch_dir(user_home), "retroarch.cfg")
+    for ln in _read(cfg).splitlines():
+        key, _, val = ln.partition("=")
+        if key.strip() == "log_to_file":
+            return val.strip().strip('"') == "true"
+    return False
+
+
+def set_retroarch_logging(user_home: str, on: bool) -> dict[str, Any]:
+    """Turn RetroArch's verbose file log on or off in RetroDECK's ``retroarch.cfg``."""
+    cfg = os.path.join(retroarch_dir(user_home), "retroarch.cfg")
+    if not os.path.isfile(cfg):
+        return {
+            "success": False,
+            "reason": "no_config",
+            "message": "RetroArch 설정 파일이 없습니다. RetroDECK 을 한 번 실행해 주세요.",
+        }
+    want = _RA_LOGGING if on else _RA_QUIET
+    lines, seen = [], set()
+    for ln in _read(cfg, 4_000_000).splitlines():
+        key = ln.split("=", 1)[0].strip()
+        if key in want:
+            lines.append(f'{key} = "{want[key]}"')
+            seen.add(key)
+        else:
+            lines.append(ln)
+    lines += [f'{k} = "{v}"' for k, v in want.items() if k not in seen]
+    tmp = cfg + ".tender-tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(tmp, cfg)
+    return {"success": True, "enabled": on}
+
+
+def _file_listing(folders: tuple[str, ...]) -> str:
+    """Files with size and MD5 (firmware is not secret; matching it against known dumps is the point)."""
+    rows = []
+    for folder in folders:
+        if not os.path.isdir(folder):
+            rows.append(f"{folder}: (none)")
+            continue
+        for dirpath, _dirs, files in os.walk(folder):
+            for name in sorted(files):
+                p = os.path.join(dirpath, name)
+                size = os.path.getsize(p)
+                digest = ""
+                if size <= 64 * 1024 * 1024:
+                    h = hashlib.md5()
+                    with open(p, "rb") as f:
+                        for chunk in iter(lambda: f.read(1 << 20), b""):
+                            h.update(chunk)
+                    digest = h.hexdigest()
+                rows.append(f"{os.path.relpath(p, folder)}  {size}  {digest}")
+    return "\n".join(rows)
+
+
+def _retroarch_parts(user_home: str, roms_path: str) -> list[tuple[str, str]]:
+    ra = retroarch_dir(user_home)
+    bios = os.path.join(user_home, "retrodeck", "bios")
+    parts = [
+        ("retroarch.cfg (selected)", _cfg_lines(os.path.join(ra, "retroarch.cfg"), _RA_KEYS)),
+        ("retroarch core options np2kai_", _cfg_lines(os.path.join(ra, "retroarch-core-options.cfg"), ("np2kai_",))),
+        ("pc98 bios", _file_listing((os.path.join(ra, "system", "np2kai"), os.path.join(bios, "np2kai")))),
+    ]
+    parts.extend(
+        (f"retroarch log {os.path.basename(log)}", _tail(log, 300))
+        for log in _newest(os.path.join(ra, "logs", "*.log"), 2)
+    )
+    if roms_path:
+        for system in ("pc98", "switch"):
+            d = os.path.join(roms_path, system)
+            parts.append((f"roms/{system}", "\n".join(sorted(os.listdir(d))) if os.path.isdir(d) else "(none)"))
+    return parts
+
+
 def collect(user_home: str, plugin_version: str, roms_path: str) -> str:
     """The bundle as text, newest and most useful parts first, capped at ``MAX_BYTES``."""
     rd = os.path.join(user_home, ".var", "app", "net.retrodeck.retrodeck")
@@ -168,6 +281,7 @@ def collect(user_home: str, plugin_version: str, roms_path: str) -> str:
         ("memory", "\n".join(_read("/proc/meminfo").splitlines()[:6])),
         ("lsfg-systems", _read(os.path.join(user_home, ".config", "romm-tender", "lsfg-systems"))),
         ("~/lsfg", "\n".join(_read(os.path.join(user_home, "lsfg")).splitlines()[:40])),
+        *_retroarch_parts(user_home, roms_path),
         (
             "eden component",
             _read(os.path.join(rd, "data", "retrodeck", "external_components", "eden", "component_version")).strip(),
@@ -198,15 +312,6 @@ def collect(user_home: str, plugin_version: str, roms_path: str) -> str:
         ),
     ]
     parts.extend((name, _tail(path, n, ("LogValueChange",))) for name, path, n in logs)
-    if roms_path:
-        parts.append(
-            (
-                "roms/switch",
-                "\n".join(sorted(os.listdir(os.path.join(roms_path, "switch"))))
-                if os.path.isdir(os.path.join(roms_path, "switch"))
-                else "(none)",
-            )
-        )
     text = "".join(f"===== {name} =====\n{body.rstrip()}\n\n" for name, body in parts)
     data = text.encode("utf-8")
     if len(data) > MAX_BYTES:

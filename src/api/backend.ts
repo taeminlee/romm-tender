@@ -998,6 +998,10 @@ export const getForkEdenProgress = callable<[], ForkEdenProgress>("get_fork_eden
 // Fork addition (0.33.1-msu17): diagnostic bundle to the RomM server's add-on (py_modules/fork_diag.py).
 export type ForkDiagResult = { success: true; saved: string; bytes: number } | { success: false; reason: string; message: string };
 export const sendForkDiag = callable<[], ForkDiagResult>("send_fork_diag");
+// Fork addition (0.33.1-msu24): RetroArch's verbose file log, for the diagnostics (py_modules/fork_diag.py).
+export const getForkRaLogging = callable<[], { enabled: boolean }>("get_fork_ra_logging");
+export type ForkRaLoggingResult = { success: true; enabled: boolean } | { success: false; reason: string; message: string };
+export const setForkRaLogging = callable<[boolean], ForkRaLoggingResult>("set_fork_ra_logging");
 export const getRomMetadata = callable<[number], RomMetadata>("get_rom_metadata");
 export const getMetadataCachePage = callable<[number, number], { items: Record<string, RomMetadata>; total: number }>(
   "get_metadata_cache_page",
