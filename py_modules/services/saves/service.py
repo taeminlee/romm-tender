@@ -12,7 +12,12 @@ single-sub-service logic does not.
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
+
+import fork_eden
+import fork_eden_saves
+import fork_ryubing
 
 from domain.iso_time import epoch_to_iso
 from domain.rom_save_sync_state import RomSaveSyncState
@@ -309,11 +314,34 @@ class SaveService:
 
     async def pre_launch_sync(self, rom_id: int) -> dict[str, Any]:
         """Download newer saves from server before game launch."""
+        await self._fork_eden_saves(rom_id, fork_eden_saves.before_launch)
         return await self._sync_engine.pre_launch_sync(rom_id)
 
     async def post_exit_sync(self, rom_id: int) -> dict[str, Any]:
         """Upload changed saves after game exit."""
-        return await self._sync_engine.post_exit_sync(rom_id)
+        result = await self._sync_engine.post_exit_sync(rom_id)
+        await self._fork_eden_saves(rom_id, fork_eden_saves.after_exit)
+        return result
+
+    async def _fork_eden_saves(self, rom_id: int, step: Any) -> None:
+        """Fork addition (msu23): carry an Eden Switch game's saves (``fork_eden_saves``); never raises."""
+        try:
+            home = fork_eden._home
+            if not home or not fork_eden.is_installed(home) or not self._sync_engine.is_save_sync_enabled():
+                return
+            with self._uow_factory() as uow:
+                install = uow.rom_installs.get(int(rom_id))
+            if install is None or install.system != "switch":
+                return
+            tid = fork_ryubing.title_id(install.file_path)
+            if not tid:
+                return
+            r = await asyncio.to_thread(
+                step, fork_eden.data_dir(home), tid, int(rom_id), self._config.romm_api, self._config.logger
+            )
+            self._config.logger.info(f"Eden saves for rom {rom_id}: {r}")
+        except Exception as e:  # a failed Switch save sync must not block the game
+            self._config.logger.warning(f"Eden saves for rom {rom_id} failed: {e}")
 
     async def sync_rom_saves(self, rom_id: int) -> dict[str, Any]:
         """Bidirectional sync for a single ROM (manual trigger from game detail)."""
