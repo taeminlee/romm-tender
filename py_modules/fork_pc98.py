@@ -27,6 +27,8 @@ import glob
 import os
 from typing import Any
 
+import fork_game_config
+
 CORE = "Neko Project II kai"
 
 OPTIONS = {
@@ -105,7 +107,12 @@ def option_files(user_home: str) -> list[str]:
     per_core = glob.glob(os.path.join(ra, "config", "*", "*.opt")) + glob.glob(
         os.path.join(ra, "config", "*", "*", "*.opt")
     )
+    # Game files written from the server's per-game settings (fork_game_config, msu28) are that
+    # game's own (a shooter's keypad layout); leave them out.
+    from_server = set(fork_game_config._load_state(user_home))
     for p in [os.path.join(ra, "retroarch-core-options.cfg"), *sorted(per_core)]:
+        if os.path.splitext(os.path.basename(p))[0] in from_server:
+            continue
         try:
             with open(p, encoding="utf-8", errors="replace") as f:
                 if "np2kai_" in f.read():

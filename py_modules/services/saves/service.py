@@ -13,10 +13,12 @@ single-sub-service logic does not.
 from __future__ import annotations
 
 import asyncio
+import urllib.parse
 from typing import TYPE_CHECKING, Any
 
 import fork_eden
 import fork_eden_saves
+import fork_game_config
 import fork_ryubing
 
 from domain.iso_time import epoch_to_iso
@@ -315,6 +317,7 @@ class SaveService:
     async def pre_launch_sync(self, rom_id: int) -> dict[str, Any]:
         """Download newer saves from server before game launch."""
         await self._fork_eden_saves(rom_id, fork_eden_saves.before_launch)
+        await self._fork_game_config(rom_id)
         return await self._sync_engine.pre_launch_sync(rom_id)
 
     async def post_exit_sync(self, rom_id: int) -> dict[str, Any]:
@@ -342,6 +345,27 @@ class SaveService:
             self._config.logger.info(f"Eden saves for rom {rom_id}: {r}")
         except Exception as e:  # a failed Switch save sync must not block the game
             self._config.logger.warning(f"Eden saves for rom {rom_id} failed: {e}")
+
+    async def _fork_game_config(self, rom_id: int) -> None:
+        """Fork addition (msu28): put the server's per-game emulator settings in place; never raises."""
+        try:
+            home = fork_eden._home
+            if not home:
+                return
+            with self._uow_factory() as uow:
+                install = uow.rom_installs.get(int(rom_id))
+            if install is None or not install.file_path:
+                return
+            client = self._config.romm_api._client
+
+            def fetch(name: str) -> Any:
+                return client.request_once("/hb/deck/game-config?name=" + urllib.parse.quote(name, safe=""), timeout=5)
+
+            r = await asyncio.to_thread(fork_game_config.sync, home, install.file_path, fetch)
+            if r.get("written") or r.get("reason") not in ("ok", "no_config"):
+                self._config.logger.info(f"Game config for rom {rom_id}: {r}")
+        except Exception as e:  # settings must never block the game
+            self._config.logger.warning(f"Game config for rom {rom_id} failed: {e}")
 
     async def sync_rom_saves(self, rom_id: int) -> dict[str, Any]:
         """Bidirectional sync for a single ROM (manual trigger from game detail)."""

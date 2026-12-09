@@ -51,3 +51,14 @@ def test_refuses_while_retroarch_runs_or_without_retrodeck(tmp_path, monkeypatch
     monkeypatch.setattr(pc, "retroarch_running", lambda: True)
     assert pc.setup(str(tmp_path))["success"] is False
     assert not os.path.exists(pc.remap_path(str(tmp_path)))
+
+
+def test_leaves_game_files_from_server_settings_alone(tmp_path, monkeypatch):
+    import fork_game_config as gc
+
+    monkeypatch.setattr(pc, "retroarch_running", lambda: False)
+    ra = _ra(tmp_path)
+    cfg = {"retroarch": {"core": pc.CORE, "options": {"np2kai_joymode": "Keypad"}, "remap": {}}}
+    gc.sync(str(tmp_path), "SH.hdi", lambda n: {"config": cfg})
+    pc.setup(str(tmp_path))
+    assert 'np2kai_joymode = "Keypad"' in _read(os.path.join(ra, "config", pc.CORE, "SH.opt"))
