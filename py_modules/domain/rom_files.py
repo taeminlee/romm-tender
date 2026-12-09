@@ -120,6 +120,7 @@ def detect_launch_file(files: list[tuple[str, int]], m3u_supported: bool) -> str
        RomM-bundled ``.m3u`` is skipped so selection falls through to the real
        game file)
     2. CUE sheet
+    2a. np2kai command file (.cmd, PC-98 hard disk + CD sets; fork addition)
     3. WiiU: .rpx (loadiine format in code/ subdirectory)
     4. WiiU disc images: .wud, .wux, .wua
     5. PS3: EBOOT.BIN
@@ -151,6 +152,13 @@ def detect_launch_file(files: list[tuple[str, int]], m3u_supported: bool) -> str
         matches = [p for p in paths if p.lower().endswith(ext)]
         if matches:
             return matches[0]
+
+    # Fork addition (0.33.1-msu27): a PC-98 set whose hard disk and CD go in together
+    # (np2kai reads a .cmd "np2kai disk.hdi disc.ccd" and mounts every image it names).
+    # Picking the largest file would boot the CD alone.
+    cmd_files = [p for p in paths if p.lower().endswith(".cmd")]
+    if cmd_files:
+        return cmd_files[0]
 
     # WiiU: loadiine format has .rpx in code/ subdirectory
     rpx_files = [p for p in paths if p.lower().endswith(".rpx")]

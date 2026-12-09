@@ -203,6 +203,17 @@ class TestDetectLaunchFile:
         result = detect_launch_file(_with_sizes([cue, binf]), m3u_supported=True)
         assert result == cue
 
+    def test_np2kai_cmd_beats_the_larger_cd_image(self, tmp_path):
+        # Fork addition (0.33.1-msu27): PC-98 hard disk + CD sets launch through their .cmd.
+        cmd = str(tmp_path / "game.cmd")
+        img = str(tmp_path / "game.img")
+        hdi = str(tmp_path / "game.hdi")
+        open(cmd, "w").close()
+        for path, size in ((img, 3000), (hdi, 1000)):
+            with open(path, "wb") as f:
+                f.write(b"\x00" * size)
+        assert detect_launch_file(_with_sizes([img, hdi, cmd]), m3u_supported=True) == cmd
+
     def test_rpx_returned_when_no_m3u_or_cue(self, tmp_path):
         rpx = str(tmp_path / "code" / "game.rpx")
         os.makedirs(os.path.dirname(rpx))
