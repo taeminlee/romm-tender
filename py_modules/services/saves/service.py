@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 import fork_eden
 import fork_eden_saves
 import fork_game_config
+import fork_pc98_saves
 import fork_ryubing
 
 from domain.iso_time import epoch_to_iso
@@ -317,6 +318,7 @@ class SaveService:
     async def pre_launch_sync(self, rom_id: int) -> dict[str, Any]:
         """Download newer saves from server before game launch."""
         await self._fork_eden_saves(rom_id, fork_eden_saves.before_launch)
+        await self._fork_pc98_saves(rom_id, fork_pc98_saves.before_launch)
         await self._fork_game_config(rom_id)
         return await self._sync_engine.pre_launch_sync(rom_id)
 
@@ -324,6 +326,7 @@ class SaveService:
         """Upload changed saves after game exit."""
         result = await self._sync_engine.post_exit_sync(rom_id)
         await self._fork_eden_saves(rom_id, fork_eden_saves.after_exit)
+        await self._fork_pc98_saves(rom_id, fork_pc98_saves.after_exit)
         return result
 
     async def _fork_eden_saves(self, rom_id: int, step: Any) -> None:
@@ -345,6 +348,35 @@ class SaveService:
             self._config.logger.info(f"Eden saves for rom {rom_id}: {r}")
         except Exception as e:  # a failed Switch save sync must not block the game
             self._config.logger.warning(f"Eden saves for rom {rom_id} failed: {e}")
+
+    async def _fork_pc98_saves(self, rom_id: int, step: Any) -> None:
+        """Fork addition (msu31): carry a PC-98 game's disk-image changes (``fork_pc98_saves``); never raises."""
+        try:
+            home = fork_eden._home
+            if not home or not self._sync_engine.is_save_sync_enabled():
+                return
+            with self._uow_factory() as uow:
+                install = uow.rom_installs.get(int(rom_id))
+            if install is None or install.system != "pc98" or not install.file_path:
+                return
+            client = self._config.romm_api._client
+
+            def fetch(path: str) -> Any:
+                return client.request_once(path, timeout=60)
+
+            r = await asyncio.to_thread(
+                step,
+                home,
+                int(rom_id),
+                install.file_path,
+                install.rom_dir,
+                self._config.romm_api,
+                fetch,
+                self._config.logger,
+            )
+            self._config.logger.info(f"PC-98 disk saves for rom {rom_id}: {r}")
+        except Exception as e:  # a failed PC-98 save sync must not block the game
+            self._config.logger.warning(f"PC-98 disk saves for rom {rom_id} failed: {e}")
 
     async def _fork_game_config(self, rom_id: int) -> None:
         """Fork addition (msu28): put the server's per-game emulator settings in place; never raises."""
