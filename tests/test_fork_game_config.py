@@ -62,3 +62,86 @@ def test_nothing_on_server_offline_or_unsafe(tmp_path):
     inj = {"retroarch": {"core": CORE, "options": {"a_b": 'x"\nvideo_driver = "y'}}}
     assert gc.sync(str(tmp_path), "a.hdi", lambda n: {"config": inj})["reason"].startswith("apply_failed")
     assert not os.path.exists(os.path.join(ra, "config"))
+
+
+# msu29: PC-98 per-game font.bmp ------------------------------------------------
+
+import base64  # noqa: E402
+import hashlib  # noqa: E402
+
+FONT = b"BM" + bytes(range(256)) * 4
+FONT_SHA = hashlib.sha256(FONT).hexdigest()
+
+
+def _bios(tmp_path, content=b"OLDFONT"):
+    d = gc.np2kai_bios_dir(str(tmp_path))
+    os.makedirs(d)
+    with open(os.path.join(d, "font.bmp"), "wb") as f:
+        f.write(content)
+    return d
+
+
+def test_pc98_font_written_and_original_kept(tmp_path):
+    d = _bios(tmp_path)
+    asked = []
+
+    def fetch_font(sha):
+        asked.append(sha)
+        return {"data": base64.b64encode(FONT).decode()}
+
+    r = gc.sync(str(tmp_path), "Trigger 2.hdi", lambda n: {"config": {"pc98_font": {"sha256": FONT_SHA}}}, fetch_font)
+    assert r["font"] == "written" and r["reason"] == "no_config"
+    with open(os.path.join(d, "font.bmp"), "rb") as f:
+        assert f.read() == FONT
+    with open(os.path.join(str(tmp_path), ".config", "romm-tender", "pc98-fonts", "original.bmp"), "rb") as f:
+        assert f.read() == b"OLDFONT"
+    # same font again: nothing fetched or written
+    r = gc.sync(str(tmp_path), "Trigger 2.hdi", lambda n: {"config": {"pc98_font": {"sha256": FONT_SHA}}}, fetch_font)
+    assert r["font"] == "same" and asked == [FONT_SHA]
+
+
+def test_pc98_font_uses_cache_and_rejects_bad_data(tmp_path):
+    d = _bios(tmp_path)
+    bad = gc.sync(
+        str(tmp_path),
+        "x.hdi",
+        lambda n: {"config": {"pc98_font": {"sha256": FONT_SHA}}},
+        lambda sha: {"data": base64.b64encode(b"tampered").decode()},
+    )
+    assert bad["font"] == "bad_font"
+    with open(os.path.join(d, "font.bmp"), "rb") as f:
+        assert f.read() == b"OLDFONT"
+    gc.sync(
+        str(tmp_path),
+        "x.hdi",
+        lambda n: {"config": {"pc98_font": {"sha256": FONT_SHA}}},
+        lambda sha: {"data": base64.b64encode(FONT).decode()},
+    )
+    with open(os.path.join(d, "font.bmp"), "wb") as f:
+        f.write(b"OTHER")  # another game switched it
+    r = gc.sync(
+        str(tmp_path),
+        "x.hdi",
+        lambda n: {"config": {"pc98_font": {"sha256": FONT_SHA}}},
+        lambda sha: (_ for _ in ()).throw(AssertionError("should use cache")),
+    )
+    assert r["font"] == "written"
+
+
+def test_pc98_font_skipped_without_bios_or_with_bad_sha(tmp_path):
+    r = gc.sync(str(tmp_path), "x.hdi", lambda n: {"config": {"pc98_font": {"sha256": FONT_SHA}}}, None)
+    assert r["font"] == "no_bios_dir"
+    _bios(tmp_path)
+    r = gc.sync(str(tmp_path), "x.hdi", lambda n: {"config": {"pc98_font": {"sha256": "../etc"}}}, None)
+    assert r["font"] == "none"
+
+
+def test_pc98_font_alongside_retroarch_settings(tmp_path):
+    ra = _ra(tmp_path)
+    _bios(tmp_path)
+    cfg = dict(CFG, pc98_font={"sha256": FONT_SHA})
+    r = gc.sync(
+        str(tmp_path), f"{NAME}.hdi", lambda n: {"config": cfg}, lambda sha: {"data": base64.b64encode(FONT).decode()}
+    )
+    assert len(r["written"]) == 2 and r["font"] == "written"
+    assert os.path.exists(os.path.join(ra, "config", CORE, f"{NAME}.opt"))

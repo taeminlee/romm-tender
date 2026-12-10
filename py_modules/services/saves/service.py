@@ -357,12 +357,23 @@ class SaveService:
             if install is None or not install.file_path:
                 return
             client = self._config.romm_api._client
+            system = install.system or ""
 
             def fetch(name: str) -> Any:
-                return client.request_once("/hb/deck/game-config?name=" + urllib.parse.quote(name, safe=""), timeout=5)
+                q = "/hb/deck/game-config?name=" + urllib.parse.quote(name, safe="")
+                if system == "pc98":  # msu29: also ask for the game's font.bmp
+                    q += "&system=pc98"
+                return client.request_once(q, timeout=5)
 
-            r = await asyncio.to_thread(fork_game_config.sync, home, install.file_path, fetch)
-            if r.get("written") or r.get("reason") not in ("ok", "no_config"):
+            def fetch_font(sha: str) -> Any:
+                return client.request_once("/hb/deck/pc98-font?sha=" + urllib.parse.quote(sha, safe=""), timeout=20)
+
+            r = await asyncio.to_thread(fork_game_config.sync, home, install.file_path, fetch, fetch_font)
+            if (
+                r.get("written")
+                or r.get("reason") not in ("ok", "no_config")
+                or r.get("font") not in (None, "same", "none")
+            ):
                 self._config.logger.info(f"Game config for rom {rom_id}: {r}")
         except Exception as e:  # settings must never block the game
             self._config.logger.warning(f"Game config for rom {rom_id} failed: {e}")

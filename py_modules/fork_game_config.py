@@ -24,10 +24,19 @@ A file is written when it is missing, or when the server's settings changed sinc
 Tender last wrote them (``~/.config/romm-tender/game-configs.json``); settings the
 player changed in RetroArch are otherwise kept. A server without the add-on, an
 unreachable server or a bad answer leaves everything as it was.
+
+msu29: PC-98 Korean patches each expect their own ``font.bmp`` (the kanji ROM the
+patch draws Hangul from). For a PC-98 game Tender asks with ``&system=pc98`` and the
+answer may carry ``{"pc98_font": {"sha256": ...}}``. Tender then makes
+``~/retrodeck/bios/np2kai/font.bmp`` that font, fetching it once from
+``GET /hb/deck/pc98-font?sha=<sha256>`` (base64) into
+``~/.config/romm-tender/pc98-fonts/<sha256>.bmp``. The font.bmp found there the first
+time is kept as ``original.bmp`` in that folder.
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -40,6 +49,8 @@ if TYPE_CHECKING:
 _KEY = re.compile(r"^[A-Za-z0-9_]{1,80}$")
 _VALUE = re.compile(r'^[^"\r\n]{0,200}$')
 _NAME_BAD = re.compile(r"[/\\\x00]|^\.")
+_SHA = re.compile(r"^[0-9a-f]{64}$")
+_FONT_MAX = 4 << 20
 
 
 def retroarch_dir(user_home: str) -> str:
@@ -99,6 +110,53 @@ def _write_cfg(path: str, values: dict[str, str]) -> None:
     os.replace(path + ".tender-tmp", path)
 
 
+def _sha256_file(path: str) -> str | None:
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def np2kai_bios_dir(user_home: str) -> str:
+    return os.path.join(user_home, "retrodeck", "bios", "np2kai")
+
+
+def apply_pc98_font(user_home: str, font: Any, fetch_font: Callable[[str], Any] | None) -> dict[str, Any]:
+    """Make np2kai's font.bmp the server's font for this game (see module doc)."""
+    if not isinstance(font, dict) or not _SHA.match(str(font.get("sha256", ""))):
+        return {"font": "none"}
+    sha = str(font["sha256"])
+    bios = np2kai_bios_dir(user_home)
+    if not os.path.isdir(bios):
+        return {"font": "no_bios_dir"}
+    target = os.path.join(bios, "font.bmp")
+    if _sha256_file(target) == sha:
+        return {"font": "same"}
+    cache_dir = os.path.join(user_home, ".config", "romm-tender", "pc98-fonts")
+    os.makedirs(cache_dir, exist_ok=True)
+    original = os.path.join(cache_dir, "original.bmp")
+    if os.path.exists(target) and not os.path.exists(original):
+        with open(target, "rb") as src, open(original + ".tmp", "wb") as dst:
+            dst.write(src.read())
+        os.replace(original + ".tmp", original)
+    cached = os.path.join(cache_dir, sha + ".bmp")
+    if _sha256_file(cached) != sha:
+        if fetch_font is None:
+            return {"font": "no_fetch"}
+        answer = fetch_font(sha)
+        data = base64.b64decode(answer.get("data", "")) if isinstance(answer, dict) else b""
+        if not data or len(data) > _FONT_MAX or hashlib.sha256(data).hexdigest() != sha:
+            return {"font": "bad_font"}
+        with open(cached + ".tmp", "wb") as f:
+            f.write(data)
+        os.replace(cached + ".tmp", cached)
+    with open(cached, "rb") as src, open(target + ".tender-tmp", "wb") as dst:
+        dst.write(src.read())
+    os.replace(target + ".tender-tmp", target)
+    return {"font": "written", "path": target}
+
+
 def apply(user_home: str, name: str, config: Any) -> dict[str, Any]:
     """Write the game's RetroArch files from the server's *config* (see module doc)."""
     if not isinstance(config, dict) or not isinstance(config.get("retroarch"), dict):
@@ -138,7 +196,12 @@ def apply(user_home: str, name: str, config: Any) -> dict[str, Any]:
     return {"written": written, "reason": "ok"}
 
 
-def sync(user_home: str, launch_file: str, fetch: Callable[[str], Any]) -> dict[str, Any]:
+def sync(
+    user_home: str,
+    launch_file: str,
+    fetch: Callable[[str], Any],
+    fetch_font: Callable[[str], Any] | None = None,
+) -> dict[str, Any]:
     """Ask the server for *launch_file*'s settings and apply them; never raises."""
     name = os.path.splitext(os.path.basename(launch_file or ""))[0]
     if not name:
@@ -149,7 +212,14 @@ def sync(user_home: str, launch_file: str, fetch: Callable[[str], Any]) -> dict[
         return {"written": [], "reason": f"fetch_failed: {type(e).__name__}"}
     if not isinstance(answer, dict):
         return {"written": [], "reason": "bad_answer"}
+    config = answer.get("config")
     try:
-        return apply(user_home, name, answer.get("config"))
+        result = apply(user_home, name, config)
     except (OSError, ValueError) as e:
-        return {"written": [], "reason": f"apply_failed: {e}"}
+        result = {"written": [], "reason": f"apply_failed: {e}"}
+    if isinstance(config, dict) and "pc98_font" in config:
+        try:
+            result.update(apply_pc98_font(user_home, config["pc98_font"], fetch_font))
+        except Exception as e:  # a font problem must not block the game
+            result["font"] = f"failed: {type(e).__name__}"
+    return result
