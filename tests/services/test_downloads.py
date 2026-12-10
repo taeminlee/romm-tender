@@ -1353,6 +1353,17 @@ class TestMaybeGenerateM3u:
         assert lines[0] == "Game - Disc 1.cue"
         assert lines[1] == "Game - Disc 2.cue"
 
+    def test_no_m3u_for_a_pc98_cmd_set(self, plugin, tmp_path):
+        """Fork (msu30): an np2kai .cmd set must not get a playlist (np2kai cannot read one)."""
+        (tmp_path / "Henshin Ring.cmd").write_text('np2kai "Henshin Ring.hdi" "Henshin Ring.ccd"')
+        (tmp_path / "Henshin Ring.hdi").write_bytes(b"\x00" * 100)
+        (tmp_path / "Henshin Ring.ccd").write_text("[CloneCD]")
+        (tmp_path / "Henshin Ring.img").write_bytes(b"\x00" * 1000)
+        (tmp_path / "Henshin Ring.cue").write_text("cue")
+        (tmp_path / "Henshin Ring 2.cue").write_text("cue")
+        plugin._download_service._maybe_generate_m3u_io(str(tmp_path), {"fs_name_no_ext": "Henshin Ring"}, True)
+        assert not list(tmp_path.glob("*.m3u"))
+
     def test_generates_m3u_for_multiple_chd_files(self, plugin, tmp_path):
         """CHD multi-disc should also get an M3U."""
         (tmp_path / "Game (Disc 1).chd").write_bytes(b"\x00" * 100)
@@ -2080,9 +2091,14 @@ class TestDoDownloadMultiFile:
             z.writestr("Plain.sfc", b"\x00" * 100)
         zip_bytes = zip_content_path.read_bytes()
         rom_detail = {
-            "id": 78, "name": "Plain", "fs_name": "Plain.zip", "fs_name_no_ext": "Plain",
-            "platform_slug": "snes", "platform_name": "Super Nintendo",
-            "has_multiple_files": False, "files": [{"file_name": "Plain.zip"}],
+            "id": 78,
+            "name": "Plain",
+            "fs_name": "Plain.zip",
+            "fs_name_no_ext": "Plain",
+            "platform_slug": "snes",
+            "platform_name": "Super Nintendo",
+            "has_multiple_files": False,
+            "files": [{"file_name": "Plain.zip"}],
         }
 
         def fake_download(_rom_id, _filename, dest, _progress_callback=None, *, resume=False, on_meta=None):

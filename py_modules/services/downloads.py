@@ -1186,6 +1186,10 @@ class DownloadService:
         # Check if an M3U already exists (search recursively)
         if any(path.lower().endswith(".m3u") for path, _size in all_files):
             return
+        # Fork (msu30): a PC-98 set launches through its np2kai .cmd, and np2kai cannot
+        # read a playlist — a generated M3U would boot nothing.
+        if any(path.lower().endswith(".cmd") for path, _size in all_files):
+            return
 
         # Collect disc files (the DISC_IMAGE_EXTENSIONS set; search recursively).
         disc_suffixes = tuple(DISC_IMAGE_EXTENSIONS)

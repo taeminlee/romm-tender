@@ -118,9 +118,9 @@ def detect_launch_file(files: list[tuple[str, int]], m3u_supported: bool) -> str
     Priority order:
     1. M3U playlist — only when *m3u_supported* (platform-gated; otherwise a
        RomM-bundled ``.m3u`` is skipped so selection falls through to the real
-       game file)
+       game file). Fork: an np2kai command file (.cmd, PC-98 disk sets) comes
+       before all of these.
     2. CUE sheet
-    2a. np2kai command file (.cmd, PC-98 hard disk + CD sets; fork addition)
     3. WiiU: .rpx (loadiine format in code/ subdirectory)
     4. WiiU disc images: .wud, .wux, .wua
     5. PS3: EBOOT.BIN
@@ -147,18 +147,19 @@ def detect_launch_file(files: list[tuple[str, int]], m3u_supported: bool) -> str
 
     paths = [path for path, _size in files]
 
+    # Fork addition (0.33.1-msu27, first since msu30): a PC-98 set whose hard disk,
+    # boot floppy and CD go in together (np2kai reads a .cmd "np2kai disk.hdi
+    # disc.ccd" and mounts every image it names). It wins over .m3u/.cue: np2kai has
+    # no .m3u support, and a set's .cue would boot the CD alone.
+    cmd_files = sorted(p for p in paths if p.lower().endswith(".cmd"))
+    if cmd_files:
+        return cmd_files[0]
+
     # Prefer M3U > CUE — but only honor .m3u on platforms that support it.
     for ext in (".m3u", ".cue") if m3u_supported else (".cue",):
         matches = [p for p in paths if p.lower().endswith(ext)]
         if matches:
             return matches[0]
-
-    # Fork addition (0.33.1-msu27): a PC-98 set whose hard disk and CD go in together
-    # (np2kai reads a .cmd "np2kai disk.hdi disc.ccd" and mounts every image it names).
-    # Picking the largest file would boot the CD alone.
-    cmd_files = [p for p in paths if p.lower().endswith(".cmd")]
-    if cmd_files:
-        return cmd_files[0]
 
     # WiiU: loadiine format has .rpx in code/ subdirectory
     rpx_files = [p for p in paths if p.lower().endswith(".rpx")]

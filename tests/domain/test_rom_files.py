@@ -214,6 +214,14 @@ class TestDetectLaunchFile:
                 f.write(b"\x00" * size)
         assert detect_launch_file(_with_sizes([img, hdi, cmd]), m3u_supported=True) == cmd
 
+    def test_np2kai_cmd_beats_cue_and_m3u(self, tmp_path):
+        # Fork (msu30): a PC-98 set ships a .cue for its CD and Tender may have written an
+        # .m3u; np2kai cannot read the playlist and the .cue boots the CD alone.
+        paths = [str(tmp_path / n) for n in ("Zenith.cue", "Zenith.m3u", "Zenith (KR).cmd", "Zenith.img")]
+        for p in paths:
+            open(p, "w").close()
+        assert detect_launch_file(_with_sizes(paths), m3u_supported=True) == paths[2]
+
     def test_rpx_returned_when_no_m3u_or_cue(self, tmp_path):
         rpx = str(tmp_path / "code" / "game.rpx")
         os.makedirs(os.path.dirname(rpx))
