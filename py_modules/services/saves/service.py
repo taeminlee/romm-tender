@@ -21,6 +21,7 @@ import fork_eden_saves
 import fork_game_config
 import fork_pc98_saves
 import fork_ryubing
+import fork_states
 
 from domain.iso_time import epoch_to_iso
 from domain.rom_save_sync_state import RomSaveSyncState
@@ -375,6 +376,17 @@ class SaveService:
                 self._config.logger,
             )
             self._config.logger.info(f"PC-98 disk saves for rom {rom_id}: {r}")
+            if step is fork_pc98_saves.after_exit:  # msu32: RetroArch save states, upload only
+                r = await asyncio.to_thread(
+                    fork_states.after_exit,
+                    home,
+                    int(rom_id),
+                    install.file_path,
+                    install.rom_dir,
+                    client,
+                    self._config.logger,
+                )
+                self._config.logger.info(f"PC-98 save states for rom {rom_id}: {r}")
         except Exception as e:  # a failed PC-98 save sync must not block the game
             self._config.logger.warning(f"PC-98 disk saves for rom {rom_id} failed: {e}")
 
