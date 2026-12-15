@@ -13,13 +13,17 @@ single-sub-service logic does not.
 from __future__ import annotations
 
 import asyncio
+import os
 import urllib.parse
 from typing import TYPE_CHECKING, Any
 
+import fork_azahar_saves
+import fork_dolphin_saves
 import fork_eden
 import fork_eden_saves
 import fork_game_config
 import fork_pc98_saves
+import fork_pcsx2_saves
 import fork_ryubing
 import fork_states
 
@@ -320,6 +324,7 @@ class SaveService:
         """Download newer saves from server before game launch."""
         await self._fork_eden_saves(rom_id, fork_eden_saves.before_launch)
         await self._fork_pc98_saves(rom_id, fork_pc98_saves.before_launch)
+        await self._fork_dir_saves(rom_id, "before")
         await self._fork_game_config(rom_id)
         return await self._sync_engine.pre_launch_sync(rom_id)
 
@@ -328,6 +333,7 @@ class SaveService:
         result = await self._sync_engine.post_exit_sync(rom_id)
         await self._fork_eden_saves(rom_id, fork_eden_saves.after_exit)
         await self._fork_pc98_saves(rom_id, fork_pc98_saves.after_exit)
+        await self._fork_dir_saves(rom_id, "after")
         return result
 
     async def _fork_eden_saves(self, rom_id: int, step: Any) -> None:
@@ -389,6 +395,27 @@ class SaveService:
                 self._config.logger.info(f"PC-98 save states for rom {rom_id}: {r}")
         except Exception as e:  # a failed PC-98 save sync must not block the game
             self._config.logger.warning(f"PC-98 disk saves for rom {rom_id} failed: {e}")
+
+    async def _fork_dir_saves(self, rom_id: int, phase: str) -> None:
+        """Fork addition (msu33): Dolphin / Azahar / PCSX2 saves, one zip per game; never raises.
+
+        The same modules run in the Mac's HB Play, so a game continues on either machine.
+        """
+        try:
+            home = fork_eden._home
+            if not home or not self._sync_engine.is_save_sync_enabled():
+                return
+            with self._uow_factory() as uow:
+                install = uow.rom_installs.get(int(rom_id))
+            if install is None or not install.file_path or install.system not in ("gc", "wii", "n3ds", "ps2"):
+                return
+            r = await asyncio.to_thread(
+                fork_dir_saves_step, home, install.system, install.file_path, int(rom_id), phase,
+                self._config.romm_api, self._config.logger,
+            )
+            self._config.logger.info(f"{install.system} saves for rom {rom_id} ({phase}): {r}")
+        except Exception as e:  # a failed save sync must not block the game
+            self._config.logger.warning(f"{phase} dir saves for rom {rom_id} failed: {e}")
 
     async def _fork_game_config(self, rom_id: int) -> None:
         """Fork addition (msu28): put the server's per-game emulator settings in place; never raises."""
@@ -763,3 +790,48 @@ class SaveService:
 
 
 __all__ = ["SaveService", "SaveServiceConfig"]
+
+
+_RD = (".var", "app", "net.retrodeck.retrodeck")
+
+
+def fork_dir_saves_step(
+    home: str, system: str, file_path: str, rom_id: int, phase: str, romm_api: Any, logger: Any
+) -> dict[str, Any]:
+    """Fork addition (msu33): one before/after step of the Dolphin / Azahar / PCSX2 save sync (blocking)."""
+    rd = os.path.join(home, *_RD)
+    before = phase == "before"
+    if system in ("gc", "wii"):
+        key = fork_dolphin_saves.game_key(file_path)
+        if not key:
+            return {"reason": "no_game_id"}
+        step = fork_dolphin_saves.before_launch if before else fork_dolphin_saves.after_exit
+        r = step(os.path.join(rd, "data", "dolphin-emu"), key, rom_id, romm_api, logger,
+                 config_path=os.path.join(rd, "config", "dolphin-emu", "Dolphin.ini"))
+    elif system == "n3ds":
+        tid = fork_azahar_saves.game_key(file_path)
+        if not tid:
+            return {"reason": "no_title_id"}
+        cfg = next(
+            (p for p in (os.path.join(rd, "config", d, "qt-config.ini") for d in ("azahar-emu", "azahar"))
+             if os.path.isfile(p)),
+            None,
+        )
+        if cfg is None:
+            return {"reason": "no_azahar_config"}
+        step = fork_azahar_saves.before_launch if before else fork_azahar_saves.after_exit
+        key = tid
+        r = step(os.path.join(rd, "data", "azahar-emu"), tid, rom_id, romm_api, logger, config_path=cfg)
+    else:
+        root = os.path.join(rd, "config", "PCSX2")
+        if not os.path.isfile(fork_pcsx2_saves.ini_path(root)):
+            return {"reason": "no_pcsx2_config"}
+        card = fork_pcsx2_saves.ensure_folder_card(root) if before else None
+        key, why = fork_pcsx2_saves.game_key_detail(file_path, root)
+        if not key:
+            return {"reason": "no_serial", "detail": why, "card": card}
+        step = fork_pcsx2_saves.before_launch if before else fork_pcsx2_saves.after_exit
+        r = step(root, key, rom_id, romm_api, logger)
+        if card and card.get("changed"):
+            r = dict(r, card=card)
+    return dict(r, key=key)
