@@ -409,13 +409,28 @@ class SaveService:
                 install = uow.rom_installs.get(int(rom_id))
             if install is None or not install.file_path or install.system not in ("gc", "wii", "n3ds", "ps2"):
                 return
+            core = None
+            if install.system == "n3ds":  # msu34: Azahar's RetroArch core keeps the SD card under the RA save dir
+                core = await asyncio.to_thread(self._fork_n3ds_core, int(rom_id))
             r = await asyncio.to_thread(
                 fork_dir_saves_step, home, install.system, install.file_path, int(rom_id), phase,
-                self._config.romm_api, self._config.logger,
+                self._config.romm_api, self._config.logger, core,
             )
             self._config.logger.info(f"{install.system} saves for rom {rom_id} ({phase}): {r}")
         except Exception as e:  # a failed save sync must not block the game
             self._config.logger.warning(f"{phase} dir saves for rom {rom_id} failed: {e}")
+
+    def _fork_n3ds_core(self, rom_id: int) -> tuple[str, str | None] | None:
+        """Fork addition (msu34): ``(core, RetroArch save dir)`` when this 3DS game launches in a libretro core.
+
+        ``None`` for the standalone emulator. The save dir is the one RetroArch hands the core
+        (sort-by-content / sort-by-core folders included), the same one the RetroArch save sync uses.
+        """
+        core_so, _label = self._config.active_core.active_core_for_rom(rom_id)
+        if not core_so:
+            return None
+        info = self._rom_info.get_rom_save_info(rom_id) or {}
+        return (str(core_so), info.get("saves_dir"))
 
     async def _fork_game_config(self, rom_id: int) -> None:
         """Fork addition (msu28): put the server's per-game emulator settings in place; never raises."""
@@ -796,9 +811,16 @@ _RD = (".var", "app", "net.retrodeck.retrodeck")
 
 
 def fork_dir_saves_step(
-    home: str, system: str, file_path: str, rom_id: int, phase: str, romm_api: Any, logger: Any
+    home: str, system: str, file_path: str, rom_id: int, phase: str, romm_api: Any, logger: Any,
+    core: tuple[str, str | None] | None = None,
 ) -> dict[str, Any]:
-    """Fork addition (msu33): one before/after step of the Dolphin / Azahar / PCSX2 save sync (blocking)."""
+    """Fork addition (msu33): one before/after step of the Dolphin / Azahar / PCSX2 save sync (blocking).
+
+    ``core`` (msu34, 3DS only): ``(libretro core, RetroArch save dir)`` when the game runs in a
+    RetroArch core instead of the standalone emulator. Azahar's core (``azahar_libretro``) keeps
+    its SD card in ``<save dir>/Azahar/sdmc`` and is synced in the same zip as standalone Azahar;
+    other 3DS cores are left alone.
+    """
     rd = os.path.join(home, *_RD)
     before = phase == "before"
     if system in ("gc", "wii"):
@@ -808,6 +830,20 @@ def fork_dir_saves_step(
         step = fork_dolphin_saves.before_launch if before else fork_dolphin_saves.after_exit
         r = step(os.path.join(rd, "data", "dolphin-emu"), key, rom_id, romm_api, logger,
                  config_path=os.path.join(rd, "config", "dolphin-emu", "Dolphin.ini"))
+    elif system == "n3ds" and core is not None:
+        core_so, save_dir = core
+        if os.path.basename(core_so).removesuffix(".so") != fork_azahar_saves.LIBRETRO_CORE:
+            return {"reason": "unsupported_core", "core": core_so}
+        if not save_dir:
+            return {"reason": "no_save_dir", "core": core_so}
+        tid = fork_azahar_saves.game_key(file_path)
+        if not tid:
+            return {"reason": "no_title_id"}
+        step = fork_azahar_saves.before_launch if before else fork_azahar_saves.after_exit
+        key = tid
+        r = step(fork_azahar_saves.libretro_user_dir(save_dir), tid, rom_id, romm_api, logger,
+                 sdmc=fork_azahar_saves.libretro_sdmc(save_dir))
+        r = dict(r, core=core_so)
     elif system == "n3ds":
         tid = fork_azahar_saves.game_key(file_path)
         if not tid:

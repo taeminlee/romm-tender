@@ -326,6 +326,26 @@ def test_azahar_deck_custom_sdmc_to_mac_default(tmp_path):
     assert az.after_exit(str(mac), "zz", 11, api)["reason"] == "bad_title_id"
 
 
+def test_azahar_libretro_core_on_mac_reads_a_deck_core_save(tmp_path):
+    """msu34: the RetroArch core's SD card is ``<RetroArch save dir>/Azahar/sdmc``, same zip as standalone."""
+    api = Api()
+    zero = "0" * 32
+    deck = tmp_path / "deck" / "saves" / "n3ds"
+    mac = tmp_path / "mac" / "saves" / "3ds"
+    assert az.libretro_sdmc(str(deck)) == str(deck / "Azahar" / "sdmc")
+    title = ("Nintendo 3DS", zero, zero, "title", "00040000", "0009f100", "data", "00000001")
+    _w(str((deck / "Azahar" / "sdmc").joinpath(*title, "Chapter0")), b"deck")
+    # a qt-config.ini that would point elsewhere is ignored when sdmc= is given
+    _w(str(deck / "Azahar" / "config" / "qt-config.ini"),
+       b"[Data%20Storage]\nuse_custom_storage=true\nsdmc_directory=/nowhere/\n")
+    r = az.after_exit(az.libretro_user_dir(str(deck)), TID, 11, api, sdmc=az.libretro_sdmc(str(deck)))
+    assert r["uploaded"] and api.saves[0]["file_name"] == TID + "-azahar.zip"
+    with zipfile.ZipFile(io.BytesIO(api.blobs[api.saves[0]["id"]])) as z:
+        assert z.namelist() == ["title/00040000/0009f100/data/00000001/Chapter0"]
+    assert az.before_launch(az.libretro_user_dir(str(mac)), TID, 11, api, sdmc=az.libretro_sdmc(str(mac)))["downloaded"]
+    assert _r(str((mac / "Azahar" / "sdmc").joinpath(*title, "Chapter0"))) == b"deck"
+
+
 # ----------------------------------------------------------------------------- PCSX2
 
 SER = "SLPS-25426"

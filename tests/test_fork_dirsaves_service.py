@@ -65,3 +65,81 @@ def test_missing_emulators_are_reported_not_raised(tmp_path):
     junk = tmp_path / "j.iso"
     _w(str(junk), struct.pack(">I", 0) * 64)
     assert fork_dir_saves_step(str(tmp_path), "wii", str(junk), 1, "after", api, None) == {"reason": "no_game_id"}
+
+
+# ---- msu34: 3DS in Azahar's RetroArch core (azahar_libretro) -----------------------------------
+
+Z = "0" * 32
+TITLE = ("title", "00040000", "0009f100", "data", "00000001")
+
+
+def _standalone_sd(tmp_path, home):
+    sd = tmp_path / "retrodeck" / "saves" / "n3ds" / "azahar" / "sdmc"
+    _w(os.path.join(home, *RD, "config", "azahar-emu", "qt-config.ini"),
+       f"[Data%20Storage]\nuse_custom_storage=true\nsdmc_directory={sd}/\n".encode())
+    return sd
+
+
+def test_3ds_core_save_lives_under_the_retroarch_save_dir_and_is_the_same_zip(tmp_path):
+    home = str(tmp_path)
+    ra_saves = tmp_path / "retrodeck" / "saves" / "n3ds"  # sort-by-content: saves/<rom folder>
+    core_sd = ra_saves / "Azahar" / "sdmc" / "Nintendo 3DS" / Z / Z
+    _w(str(core_sd.joinpath(*TITLE, "Chapter0")), b"core")
+    _w(str(core_sd / "title" / "00040000" / "000e9a00" / "data" / "00000001" / "other"), b"o")
+    rom = tmp_path / "fe.3ds"
+    _w(str(rom), _ncch(0x000400000009F100))
+    api = Api()
+    core = ("azahar_libretro", str(ra_saves))
+    r = fork_dir_saves_step(home, "n3ds", str(rom), 6, "after", api, None, core)
+    assert r["uploaded"] and r["files"] == 1 and r["core"] == "azahar_libretro"
+    assert api.saves[0]["file_name"] == "000400000009f100-azahar.zip" and api.saves[0]["emulator"] == "azahar"
+    assert os.path.isfile(ra_saves / "Azahar" / ".tender-saves.json")
+    # no qt-config.ini needed for the core, and nothing new lands directly in the RetroArch save dir
+    assert sorted(os.listdir(ra_saves)) == ["Azahar"]
+    assert fork_dir_saves_step(home, "n3ds", str(rom), 6, "before", api, None, core)["reason"] == "up_to_date"
+
+
+def test_3ds_standalone_save_continues_in_the_core_and_back(tmp_path):
+    home = str(tmp_path)
+    sd = _standalone_sd(tmp_path, home)
+    _w(str((sd / "Nintendo 3DS" / Z / Z).joinpath(*TITLE, "Chapter0")), b"standalone")
+    rom = tmp_path / "fe.3ds"
+    _w(str(rom), _ncch(0x000400000009F100))
+    api = Api()
+    assert fork_dir_saves_step(home, "n3ds", str(rom), 6, "after", api, None)["uploaded"]
+    ra_saves = tmp_path / "retrodeck" / "saves" / "n3ds"
+    core = ("azahar_libretro", str(ra_saves))
+    r = fork_dir_saves_step(home, "n3ds", str(rom), 6, "before", api, None, core)
+    assert r["downloaded"]
+    got = (ra_saves / "Azahar" / "sdmc" / "Nintendo 3DS" / Z / Z).joinpath(*TITLE, "Chapter0")
+    assert got.read_bytes() == b"standalone"
+    got.write_bytes(b"played in core")
+    assert fork_dir_saves_step(home, "n3ds", str(rom), 6, "after", api, None, core)["uploaded"]
+    assert fork_dir_saves_step(home, "n3ds", str(rom), 6, "before", api, None)["downloaded"]
+    assert (sd / "Nintendo 3DS" / Z / Z).joinpath(*TITLE, "Chapter0").read_bytes() == b"played in core"
+
+
+def test_3ds_other_cores_and_missing_save_dir_are_reported(tmp_path):
+    rom = tmp_path / "fe.3ds"
+    _w(str(rom), _ncch(0x000400000009F100))
+    api = Api()
+    r = fork_dir_saves_step(str(tmp_path), "n3ds", str(rom), 6, "after", api, None, ("citra_libretro", "/x"))
+    assert r == {"reason": "unsupported_core", "core": "citra_libretro"}
+    r = fork_dir_saves_step(str(tmp_path), "n3ds", str(rom), 6, "after", api, None, ("azahar_libretro", None))
+    assert r == {"reason": "no_save_dir", "core": "azahar_libretro"}
+    assert api.saves == []
+
+
+def test_fork_n3ds_core_reads_the_active_core_and_save_dir():
+    from types import SimpleNamespace
+
+    from services.saves.service import SaveService
+
+    def fake(core_so, saves_dir):
+        return SimpleNamespace(
+            _config=SimpleNamespace(active_core=SimpleNamespace(active_core_for_rom=lambda rid: (core_so, "L"))),
+            _rom_info=SimpleNamespace(get_rom_save_info=lambda rid: {"saves_dir": saves_dir}),
+        )
+
+    assert SaveService._fork_n3ds_core(fake("azahar_libretro", "/s/n3ds"), 6) == ("azahar_libretro", "/s/n3ds")
+    assert SaveService._fork_n3ds_core(fake(None, "/s/n3ds"), 6) is None  # standalone Azahar
