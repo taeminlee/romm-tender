@@ -11,6 +11,8 @@ stays independent of other service modules.
 
 from __future__ import annotations
 
+import fork_ra_list
+
 import os
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any, cast
@@ -254,7 +256,7 @@ class GameDetailService:
 
         rom_id_str = str(rom_id)
         platform_slug = rom.platform_slug
-        ra_id = rom.ra_id
+        ra_id = rom.ra_id or fork_ra_list.game_id(rom_id)  # fork (msu37): RomM RA sets
 
         installed = install is not None
         rom_file = self._resolve_rom_file(install, rom)

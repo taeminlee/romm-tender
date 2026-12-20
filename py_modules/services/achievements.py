@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+import fork_ra_list
 from domain.achievements import extract_achievements_from_rom, extract_game_progress
 from lib.errors import classify_error
 
@@ -57,6 +58,10 @@ class AchievementsService:
         self._log_debug = config.log_debug
 
         self._achievements_cache: dict[str, Any] = {}
+        client = getattr(self._romm_api, "_client", None)  # fork (msu37): RomM RA sets
+        fork_ra_list.configure(
+            (lambda path: client.request_once(path, timeout=15)) if client is not None else None
+        )
 
     def _read_ra_id(self, rom_id: int) -> int | None:
         """Return the ROM's RetroAchievements id from ``uow.roms``, or ``None``.
@@ -133,6 +138,9 @@ class AchievementsService:
         # Look up ra_id from the ``roms`` aggregate (short read UoW)
         ra_id = self._read_ra_id(rom_id)
         if not ra_id:
+            fork = await self._fork_ra(rom_id)
+            if fork:
+                return {"success": True, "achievements": fork["achievements"], "total": len(fork["achievements"])}
             return {"success": True, "achievements": [], "total": 0, "no_ra_id": True}
 
         # Fetch ROM detail from RomM (includes ra_metadata)
@@ -168,6 +176,16 @@ class AchievementsService:
                 "total": 0,
             }
 
+    async def _fork_ra(self, rom_id: int) -> dict[str, Any] | None:
+        """Fork (msu37): list + progress from RomM RA for ROMs without an RA id; cached like RomM's."""
+        ans = await self._loop.run_in_executor(None, fork_ra_list.fetch_achievements, rom_id)
+        if not ans:
+            return None
+        progress = {**ans["progress"], "cached_at": self._clock.time()}
+        entry = self._achievements_cache.setdefault(str(rom_id), {})
+        entry.update(achievements=ans["achievements"], cached_at=self._clock.time(), user_progress=progress)
+        return {"achievements": ans["achievements"], "progress": progress}
+
     def _progress_data_response(self, progress_data):
         """Build a success response from progress_data, excluding cached_at."""
         return {"success": True, **{k: v for k, v in progress_data.items() if k != "cached_at"}}
@@ -181,6 +199,10 @@ class AchievementsService:
         rom_id = int(rom_id)
         rom_id_str = str(rom_id)
 
+        if not self._read_ra_id(rom_id) and fork_ra_list.game_id(rom_id):
+            fork = await self._fork_ra(rom_id)
+            if fork:
+                return self._progress_data_response(fork["progress"])
         ra_username = self.get_ra_username() or await self._fetch_ra_username()
         if not ra_username:
             return {
