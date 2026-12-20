@@ -23,9 +23,9 @@ import fork_eden
 import fork_eden_saves
 import fork_game_config
 import fork_pc98_live
-import fork_ra_host
 import fork_pc98_saves
 import fork_pcsx2_saves
+import fork_ra_host
 import fork_ryubing
 import fork_states
 
@@ -419,8 +419,15 @@ class SaveService:
             if install.system == "n3ds":  # msu34: Azahar's RetroArch core keeps the SD card under the RA save dir
                 core = await asyncio.to_thread(self._fork_n3ds_core, int(rom_id))
             r = await asyncio.to_thread(
-                fork_dir_saves_step, home, install.system, install.file_path, int(rom_id), phase,
-                self._config.romm_api, self._config.logger, core,
+                fork_dir_saves_step,
+                home,
+                install.system,
+                install.file_path,
+                int(rom_id),
+                phase,
+                self._config.romm_api,
+                self._config.logger,
+                core,
             )
             self._config.logger.info(f"{install.system} saves for rom {rom_id} ({phase}): {r}")
         except Exception as e:  # a failed save sync must not block the game
@@ -507,12 +514,27 @@ class SaveService:
             def post(payload: dict[str, Any]) -> Any:
                 return client.post_json("/hb/ra/pc98/live", payload)
 
+            def post_hash(payload: dict[str, Any]) -> Any:
+                return client.post_json("/hb/ra/pc98/hash", payload)
+
+            home = fork_eden._home
+            port = fork_ra_host.command_port(home) if home else None
+
             def notify(new: list[dict[str, Any]]) -> None:
-                asyncio.run_coroutine_threadsafe(config.emit("fork_ra_unlock", {"rom_id": int(rom_id), "new": new}), loop)
+                event = {"rom_id": int(rom_id), "new": new}
+                asyncio.run_coroutine_threadsafe(config.emit("fork_ra_unlock", event), loop)
 
             r = await asyncio.to_thread(
-                fork_pc98_live.start, int(rom_id), install.file_path, install.rom_dir, fetch, post, notify,
+                fork_pc98_live.start,
+                int(rom_id),
+                install.file_path,
+                install.rom_dir,
+                fetch,
+                post,
+                notify,
                 self._config.logger,
+                post_hash,
+                port,
             )
             self._config.logger.info(f"RomM RA live for rom {rom_id}: {r}")
         except Exception as e:  # achievements must never block the game
@@ -529,7 +551,10 @@ class SaveService:
             def fetch() -> Any:
                 return client.request_once("/hb/deck/ra-config", timeout=5)
 
-            r = await asyncio.to_thread(fork_ra_host.sync, home, fetch)
+            def download(path: str, dest: str) -> Any:
+                return client.download(path, dest)
+
+            r = await asyncio.to_thread(fork_ra_host.sync, home, fetch, download)
             if r.get("changed") or r.get("reason") not in ("ok", "disabled", "no_addon"):
                 self._config.logger.info(f"RomM RA host: {r}")
         except Exception as e:  # settings must never block the game
@@ -882,7 +907,13 @@ _RD = (".var", "app", "net.retrodeck.retrodeck")
 
 
 def fork_dir_saves_step(
-    home: str, system: str, file_path: str, rom_id: int, phase: str, romm_api: Any, logger: Any,
+    home: str,
+    system: str,
+    file_path: str,
+    rom_id: int,
+    phase: str,
+    romm_api: Any,
+    logger: Any,
     core: tuple[str, str | None] | None = None,
 ) -> dict[str, Any]:
     """Fork addition (msu33): one before/after step of the Dolphin / Azahar / PCSX2 save sync (blocking).
@@ -899,8 +930,14 @@ def fork_dir_saves_step(
         if not key:
             return {"reason": "no_game_id"}
         step = fork_dolphin_saves.before_launch if before else fork_dolphin_saves.after_exit
-        r = step(os.path.join(rd, "data", "dolphin-emu"), key, rom_id, romm_api, logger,
-                 config_path=os.path.join(rd, "config", "dolphin-emu", "Dolphin.ini"))
+        r = step(
+            os.path.join(rd, "data", "dolphin-emu"),
+            key,
+            rom_id,
+            romm_api,
+            logger,
+            config_path=os.path.join(rd, "config", "dolphin-emu", "Dolphin.ini"),
+        )
     elif system == "n3ds" and core is not None:
         core_so, save_dir = core
         if os.path.basename(core_so).removesuffix(".so") != fork_azahar_saves.LIBRETRO_CORE:
@@ -912,16 +949,25 @@ def fork_dir_saves_step(
             return {"reason": "no_title_id"}
         step = fork_azahar_saves.before_launch if before else fork_azahar_saves.after_exit
         key = tid
-        r = step(fork_azahar_saves.libretro_user_dir(save_dir), tid, rom_id, romm_api, logger,
-                 sdmc=fork_azahar_saves.libretro_sdmc(save_dir))
+        r = step(
+            fork_azahar_saves.libretro_user_dir(save_dir),
+            tid,
+            rom_id,
+            romm_api,
+            logger,
+            sdmc=fork_azahar_saves.libretro_sdmc(save_dir),
+        )
         r = dict(r, core=core_so)
     elif system == "n3ds":
         tid = fork_azahar_saves.game_key(file_path)
         if not tid:
             return {"reason": "no_title_id"}
         cfg = next(
-            (p for p in (os.path.join(rd, "config", d, "qt-config.ini") for d in ("azahar-emu", "azahar"))
-             if os.path.isfile(p)),
+            (
+                p
+                for p in (os.path.join(rd, "config", d, "qt-config.ini") for d in ("azahar-emu", "azahar"))
+                if os.path.isfile(p)
+            ),
             None,
         )
         if cfg is None:
