@@ -22,6 +22,8 @@ import fork_dolphin_saves
 import fork_eden
 import fork_eden_saves
 import fork_game_config
+import fork_pc98_live
+import fork_ra_host
 import fork_pc98_saves
 import fork_pcsx2_saves
 import fork_ryubing
@@ -326,13 +328,17 @@ class SaveService:
         await self._fork_pc98_saves(rom_id, fork_pc98_saves.before_launch)
         await self._fork_dir_saves(rom_id, "before")
         await self._fork_game_config(rom_id)
+        await self._fork_ra_host()
+        await self._fork_pc98_live(rom_id, start=True)
         return await self._sync_engine.pre_launch_sync(rom_id)
 
     async def post_exit_sync(self, rom_id: int) -> dict[str, Any]:
         """Upload changed saves after game exit."""
         result = await self._sync_engine.post_exit_sync(rom_id)
         await self._fork_eden_saves(rom_id, fork_eden_saves.after_exit)
+        await self._fork_pc98_live(rom_id, start=False)
         await self._fork_pc98_saves(rom_id, fork_pc98_saves.after_exit)
+        await self._fork_pc98_live(rom_id, start=False, check_state=True)
         await self._fork_dir_saves(rom_id, "after")
         return result
 
@@ -463,6 +469,71 @@ class SaveService:
                 self._config.logger.info(f"Game config for rom {rom_id}: {r}")
         except Exception as e:  # settings must never block the game
             self._config.logger.warning(f"Game config for rom {rom_id} failed: {e}")
+
+    async def _fork_pc98_live(self, rom_id: int, start: bool, check_state: bool = False) -> None:
+        """Fork addition (msu35): watch a PC-98 game's disk while it runs for RomM RA recall
+        achievements (``fork_pc98_live``); after exit, once the save state is up, ask the server
+        to judge it too (progress the player never saved to disk); never raises."""
+        try:
+            if check_state:
+                with self._uow_factory() as uow:
+                    install = uow.rom_installs.get(int(rom_id))
+                if install is None or install.system != "pc98":
+                    return
+                client = self._config.romm_api._client
+                ans = await asyncio.to_thread(
+                    client.request_once, f"/hb/ra/pc98/check?rom_id={int(rom_id)}", timeout=60
+                )
+                new = ans.get("new") if isinstance(ans, dict) else None
+                if isinstance(new, list) and new:
+                    await self._config.emit("fork_ra_unlock", {"rom_id": int(rom_id), "new": new})
+                return
+            if not start:
+                r = await asyncio.to_thread(fork_pc98_live.stop, int(rom_id))
+                if r.get("stopped"):
+                    self._config.logger.info(f"RomM RA live for rom {rom_id}: {r}")
+                return
+            with self._uow_factory() as uow:
+                install = uow.rom_installs.get(int(rom_id))
+            if install is None or install.system != "pc98" or not install.file_path:
+                return
+            client = self._config.romm_api._client
+            loop = self._config.loop
+            config = self._config
+
+            def fetch(path: str) -> Any:
+                return client.request_once(path, timeout=30)
+
+            def post(payload: dict[str, Any]) -> Any:
+                return client.post_json("/hb/ra/pc98/live", payload)
+
+            def notify(new: list[dict[str, Any]]) -> None:
+                asyncio.run_coroutine_threadsafe(config.emit("fork_ra_unlock", {"rom_id": int(rom_id), "new": new}), loop)
+
+            r = await asyncio.to_thread(
+                fork_pc98_live.start, int(rom_id), install.file_path, install.rom_dir, fetch, post, notify,
+                self._config.logger,
+            )
+            self._config.logger.info(f"RomM RA live for rom {rom_id}: {r}")
+        except Exception as e:  # achievements must never block the game
+            self._config.logger.warning(f"RomM RA live for rom {rom_id} failed: {e}")
+
+    async def _fork_ra_host(self) -> None:
+        """Fork addition (msu35): RetroArch's RetroAchievements server from the RomM server; never raises."""
+        try:
+            home = fork_eden._home
+            if not home:
+                return
+            client = self._config.romm_api._client
+
+            def fetch() -> Any:
+                return client.request_once("/hb/deck/ra-config", timeout=5)
+
+            r = await asyncio.to_thread(fork_ra_host.sync, home, fetch)
+            if r.get("changed") or r.get("reason") not in ("ok", "disabled", "no_addon"):
+                self._config.logger.info(f"RomM RA host: {r}")
+        except Exception as e:  # settings must never block the game
+            self._config.logger.warning(f"RomM RA host failed: {e}")
 
     async def sync_rom_saves(self, rom_id: int) -> dict[str, Any]:
         """Bidirectional sync for a single ROM (manual trigger from game detail)."""

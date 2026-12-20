@@ -878,6 +878,17 @@ export default definePlugin(() => {
   // module-level store. The backend frame carries no etaSeconds (that ceiling is
   // frontend-computed from sync_plan), so carry the current value across each
   // frame rather than letting the full-object replace wipe it.
+  // Fork addition (msu35): RomM RA recall achievements unlocked while a PC-98 game runs.
+  const forkRaUnlockListener = addEventListener<[{ rom_id: number; new: { title?: string }[] }]>(
+    "fork_ra_unlock",
+    (data) => {
+      const names = (data?.new ?? []).map((a) => a.title ?? "").filter(Boolean);
+      if (!names.length) return;
+      const body = names.slice(0, 3).join(", ") + (names.length > 3 ? ` 외 ${names.length - 3}개` : "");
+      showToast(body, { title: "🏆 도전과제 달성" });
+    },
+  );
+
   const syncProgressListener = addEventListener<[SyncProgress]>("sync_progress", (progress: SyncProgress) => {
     const { etaSeconds } = getSyncProgress();
     setSyncProgress(etaSeconds !== undefined ? { ...progress, etaSeconds } : progress);
@@ -1133,6 +1144,7 @@ export default definePlugin(() => {
       removeEventListener("sync_stale", syncStaleListener);
       removeEventListener("sync_collections", syncCollectionsListener);
       removeEventListener("sync_progress", syncProgressListener);
+      removeEventListener("fork_ra_unlock", forkRaUnlockListener);
       detachRunUnitsMirror();
       removeEventListener("download_progress", downloadProgressListener);
       removeEventListener("download_complete", downloadCompleteListener);
