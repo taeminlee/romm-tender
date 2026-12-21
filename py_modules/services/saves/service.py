@@ -22,6 +22,7 @@ import fork_dolphin_saves
 import fork_eden
 import fork_eden_saves
 import fork_game_config
+import fork_np2kai_core
 import fork_pc98_live
 import fork_pc98_saves
 import fork_pcsx2_saves
@@ -332,7 +333,7 @@ class SaveService:
         await self._fork_pc98_saves(rom_id, fork_pc98_saves.before_launch)
         await self._fork_dir_saves(rom_id, "before")
         await self._fork_game_config(rom_id)
-        await self._fork_ra_host()
+        await self._fork_ra_host(rom_id)
         await self._fork_pc98_live(rom_id, start=True)
         return await self._sync_engine.pre_launch_sync(rom_id)
 
@@ -544,8 +545,12 @@ class SaveService:
         except Exception as e:  # achievements must never block the game
             self._config.logger.warning(f"RomM RA live for rom {rom_id} failed: {e}")
 
-    async def _fork_ra_host(self) -> None:
-        """Fork addition (msu35): RetroArch's RetroAchievements server from the RomM server; never raises."""
+    async def _fork_ra_host(self, rom_id: int | None = None) -> None:
+        """Fork addition (msu35): RetroArch's RetroAchievements server from the RomM server; never raises.
+
+        msu40: the same ra-config answer then feeds ``_fork_np2kai_core`` for a PC-98 launch.
+        """
+        answer: list[Any] = []
         try:
             home = fork_eden._home
             if not home:
@@ -553,7 +558,8 @@ class SaveService:
             client = self._config.romm_api._client
 
             def fetch() -> Any:
-                return client.request_once("/hb/deck/ra-config", timeout=5)
+                answer.append(client.request_once("/hb/deck/ra-config", timeout=5))
+                return answer[-1]
 
             def download(path: str, dest: str) -> Any:
                 return client.download(path, dest)
@@ -563,6 +569,29 @@ class SaveService:
                 self._config.logger.info(f"RomM RA host: {r}")
         except Exception as e:  # settings must never block the game
             self._config.logger.warning(f"RomM RA host failed: {e}")
+            return
+        if rom_id is not None and answer:
+            await self._fork_np2kai_core(int(rom_id), home, answer[-1], download)
+
+    async def _fork_np2kai_core(self, rom_id: int, home: str, answer: Any, download: Any) -> None:
+        """Fork addition (msu40): the server's NP2kai core in RetroDECK's cores folder before a PC-98
+        game starts (``fork_np2kai_core``); runs on every PC-98 launch; never raises."""
+        try:
+            if not fork_np2kai_core.enabled(self._settings):
+                return
+            if not isinstance(answer, dict) or not answer.get("enabled") or not answer.get("np2kai_core"):
+                return
+            with self._uow_factory() as uow:
+                install = uow.rom_installs.get(int(rom_id))
+            if install is None or install.system != "pc98":
+                return
+            r = await asyncio.to_thread(fork_np2kai_core.ensure, home, answer["np2kai_core"], download)
+            if r == "installed":
+                self._config.logger.info(f"NP2kai core: installed the RomM server's core for rom {rom_id}")
+            elif r.startswith("failed"):
+                self._config.logger.warning(f"NP2kai core for rom {rom_id}: {r}")
+        except Exception as e:  # the stock core still runs the game
+            self._config.logger.warning(f"NP2kai core for rom {rom_id} failed: {e}")
 
     async def sync_rom_saves(self, rom_id: int) -> dict[str, Any]:
         """Bidirectional sync for a single ROM (manual trigger from game detail)."""
