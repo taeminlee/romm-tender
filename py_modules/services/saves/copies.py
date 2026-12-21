@@ -282,113 +282,125 @@ class SaveCopyService:
             return {"status": "invalid_slot_name"}
 
         async with self._sync_engine.rom_lock(rom_id):
-            save_state, device_id = await self._loop.run_in_executor(None, self._read_inputs, rom_id)
+            return await self.copy_save_to_slot_locked(rom_id, save_id, target_slot)
 
-            # Configured ROMs only: the current slot must be a confirmed named
-            # slot. An unconfirmed slot, ``active_slot`` None, or the legacy
-            # no-slot mode ("") is refused — the copy would otherwise land its
-            # pre-flight/upload without a real source-slot context (#1529 lesson).
-            if not (save_state.slot_confirmed and save_state.active_slot):
-                self._log_debug(f"copy_save_to_slot: rom {rom_id} not configured; refusing")
-                return {"status": "not_configured"}
+    async def copy_save_to_slot_locked(self, rom_id: int, save_id: int, target_slot: str) -> dict[str, Any]:
+        """:meth:`copy_save_to_slot` for a caller that already holds ``rom_lock(rom_id)``.
 
-            info = self._rom_info.get_rom_save_info(rom_id)
-            if not info:
-                return {"status": "rom_not_installed"}
+        Fork (msu39): the web channel bridge runs inside a sync that holds the lock.
+        """
+        rom_id = int(rom_id)
+        save_id = int(save_id)
+        target_slot = str(target_slot).strip()
+        if not target_slot:
+            return {"status": "invalid_slot_name"}
+        save_state, device_id = await self._loop.run_in_executor(None, self._read_inputs, rom_id)
 
-            # Interim #908 guard: a multi-file slot (e.g. Saturn .bkr/.bcr/.smpc)
-            # is one game state across N files — copying a single save into a slot
-            # would produce an incoherent set. Local-only (no network): a copy
-            # source is always installed, so its component files are on disk.
-            component_files = await self._loop.run_in_executor(None, self._local_component_filenames, rom_id)
-            if compute_multi_file_slot(component_files).is_multi_file:
-                self._log_debug(f"copy_save_to_slot: multi-file slot for rom {rom_id} ({component_files}); refusing")
-                return {"status": "unsupported"}
+        # Configured ROMs only: the current slot must be a confirmed named
+        # slot. An unconfirmed slot, ``active_slot`` None, or the legacy
+        # no-slot mode ("") is refused — the copy would otherwise land its
+        # pre-flight/upload without a real source-slot context (#1529 lesson).
+        if not (save_state.slot_confirmed and save_state.active_slot):
+            self._log_debug(f"copy_save_to_slot: rom {rom_id} not configured; refusing")
+            return {"status": "not_configured"}
 
-            # #239: RetroArch writes saves to the content dir — the copy's
-            # download/POST target is ``saves_dir``, which RetroArch ignores in
-            # that layout, so the copy could never take effect. Refuse before any
-            # preflight or destructive I/O.
-            if await self._sync_engine.content_dir_blocked("copy_save_to_slot"):
-                self._log_debug(f"copy_save_to_slot: content-dir layout for rom {rom_id}; refusing")
-                return {"status": "unsupported", "reason": SAVE_SYNC_CONTENT_DIR_REASON}
+        info = self._rom_info.get_rom_save_info(rom_id)
+        if not info:
+            return {"status": "rom_not_installed"}
 
-            core_so = await self._loop.run_in_executor(None, self._resolve_core, rom_id)
-            default_slot = resolve_default_slot(self._settings)
+        # Interim #908 guard: a multi-file slot (e.g. Saturn .bkr/.bcr/.smpc)
+        # is one game state across N files — copying a single save into a slot
+        # would produce an incoherent set. Local-only (no network): a copy
+        # source is always installed, so its component files are on disk.
+        component_files = await self._loop.run_in_executor(None, self._local_component_filenames, rom_id)
+        if compute_multi_file_slot(component_files).is_multi_file:
+            self._log_debug(f"copy_save_to_slot: multi-file slot for rom {rom_id} ({component_files}); refusing")
+            return {"status": "unsupported"}
 
-            # Matrix pre-flight on the CURRENT slot: get its tracked save in sync
-            # first (or surface a conflict), so the download below never overwrites
-            # a dirty local that lives nowhere else.
-            _uploaded, _downloaded, errors, conflicts = await self._loop.run_in_executor(
-                None, self._sync_engine.do_sync_rom_saves, rom_id, save_state, device_id, core_so, default_slot
+        # #239: RetroArch writes saves to the content dir — the copy's
+        # download/POST target is ``saves_dir``, which RetroArch ignores in
+        # that layout, so the copy could never take effect. Refuse before any
+        # preflight or destructive I/O.
+        if await self._sync_engine.content_dir_blocked("copy_save_to_slot"):
+            self._log_debug(f"copy_save_to_slot: content-dir layout for rom {rom_id}; refusing")
+            return {"status": "unsupported", "reason": SAVE_SYNC_CONTENT_DIR_REASON}
+
+        core_so = await self._loop.run_in_executor(None, self._resolve_core, rom_id)
+        default_slot = resolve_default_slot(self._settings)
+
+        # Matrix pre-flight on the CURRENT slot: get its tracked save in sync
+        # first (or surface a conflict), so the download below never overwrites
+        # a dirty local that lives nowhere else.
+        _uploaded, _downloaded, errors, conflicts = await self._loop.run_in_executor(
+            None, self._sync_engine.do_sync_rom_saves, rom_id, save_state, device_id, core_so, default_slot
+        )
+        if conflicts:
+            await self._loop.run_in_executor(None, self._write_save_state, rom_id, save_state)
+            return {"status": "conflict_blocked", "conflicts": list(conflicts)}
+        if errors:
+            await self._loop.run_in_executor(None, self._write_save_state, rom_id, save_state)
+            return {"status": "preflight_failed", "errors": errors}
+
+        # No slot filter: the chosen save may live in ANY slot (a named slot or
+        # the legacy no-slot bucket), so list everything and find it by id.
+        try:
+            server_saves: list[dict[str, Any]] = await self._loop.run_in_executor(
+                None,
+                lambda: self._retry.with_retry(lambda: self._romm_api.list_saves(rom_id, device_id=device_id)),
             )
-            if conflicts:
-                await self._loop.run_in_executor(None, self._write_save_state, rom_id, save_state)
-                return {"status": "conflict_blocked", "conflicts": list(conflicts)}
-            if errors:
-                await self._loop.run_in_executor(None, self._write_save_state, rom_id, save_state)
-                return {"status": "preflight_failed", "errors": errors}
+        except RommNotFoundError as e:
+            # The server ANSWERED: it has no such ROM (or no such device id).
+            # ``list_saves`` is rom- AND device-scoped, so this is the #1560
+            # family. Not a connectivity verdict — the copy surface must not
+            # report the server offline (#1570).
+            self._log_debug(f"copy_save_to_slot: server has no such entity: {e}")
+            # Persist whatever the pre-flight mutated before bailing.
+            await self._loop.run_in_executor(None, self._write_save_state, rom_id, save_state)
+            return {"status": "not_found", "message": str(e)}
+        except Exception as e:
+            self._log_debug(f"copy_save_to_slot: failed to list saves: {e}")
+            # Persist whatever the pre-flight mutated before bailing.
+            await self._loop.run_in_executor(None, self._write_save_state, rom_id, save_state)
+            return {"status": "server_unreachable", "message": str(e)}
 
-            # No slot filter: the chosen save may live in ANY slot (a named slot or
-            # the legacy no-slot bucket), so list everything and find it by id.
-            try:
-                server_saves: list[dict[str, Any]] = await self._loop.run_in_executor(
-                    None,
-                    lambda: self._retry.with_retry(lambda: self._romm_api.list_saves(rom_id, device_id=device_id)),
-                )
-            except RommNotFoundError as e:
-                # The server ANSWERED: it has no such ROM (or no such device id).
-                # ``list_saves`` is rom- AND device-scoped, so this is the #1560
-                # family. Not a connectivity verdict — the copy surface must not
-                # report the server offline (#1570).
-                self._log_debug(f"copy_save_to_slot: server has no such entity: {e}")
-                # Persist whatever the pre-flight mutated before bailing.
-                await self._loop.run_in_executor(None, self._write_save_state, rom_id, save_state)
-                return {"status": "not_found", "message": str(e)}
-            except Exception as e:
-                self._log_debug(f"copy_save_to_slot: failed to list saves: {e}")
-                # Persist whatever the pre-flight mutated before bailing.
-                await self._loop.run_in_executor(None, self._write_save_state, rom_id, save_state)
-                return {"status": "server_unreachable", "message": str(e)}
+        # Dedup pre-check: if the chosen save's content is already present in
+        # the target slot, a copy would make RomM dedup server-side and
+        # do_upload_save would adopt the pre-existing save as current —
+        # churning the tracked save for no gain (which surfaced the current
+        # save in its own version history). Detect it up front via the
+        # content_hash RomM populates on each save and refuse without touching
+        # any copy state. A missing source content_hash skips the check; the
+        # copy then falls through and RomM's own server-side dedup applies.
+        existing_id = self._find_already_present(server_saves, save_id, target_slot)
+        if existing_id is not None:
+            self._log_debug(
+                f"copy_save_to_slot: rom {rom_id} save {save_id} already present in slot "
+                f"{target_slot!r} as {existing_id}; skipping copy"
+            )
+            # The pre-flight may have performed real uploads/downloads on the
+            # current slot; persist those baselines even though the copy is a
+            # no-op (#1012). No copy state was mutated.
+            await self._loop.run_in_executor(None, self._write_save_state, rom_id, save_state)
+            return {"status": "already_present", "existing_id": existing_id}
 
-            # Dedup pre-check: if the chosen save's content is already present in
-            # the target slot, a copy would make RomM dedup server-side and
-            # do_upload_save would adopt the pre-existing save as current —
-            # churning the tracked save for no gain (which surfaced the current
-            # save in its own version history). Detect it up front via the
-            # content_hash RomM populates on each save and refuse without touching
-            # any copy state. A missing source content_hash skips the check; the
-            # copy then falls through and RomM's own server-side dedup applies.
-            existing_id = self._find_already_present(server_saves, save_id, target_slot)
-            if existing_id is not None:
-                self._log_debug(
-                    f"copy_save_to_slot: rom {rom_id} save {save_id} already present in slot "
-                    f"{target_slot!r} as {existing_id}; skipping copy"
-                )
-                # The pre-flight may have performed real uploads/downloads on the
-                # current slot; persist those baselines even though the copy is a
-                # no-op (#1012). No copy state was mutated.
-                await self._loop.run_in_executor(None, self._write_save_state, rom_id, save_state)
-                return {"status": "already_present", "existing_id": existing_id}
+        try:
+            result = await self._loop.run_in_executor(
+                None,
+                self._copy_save_to_slot_io,
+                rom_id,
+                save_state,
+                device_id,
+                core_so,
+                save_id,
+                target_slot,
+                info,
+                server_saves,
+                default_slot,
+            )
+        finally:
+            # The pre-flight (and the copy's own download/upload) mutate the
+            # in-memory aggregate; persist regardless of how the copy ends or
+            # the next sync mis-classifies (#1012).
+            await self._loop.run_in_executor(None, self._write_save_state, rom_id, save_state)
 
-            try:
-                result = await self._loop.run_in_executor(
-                    None,
-                    self._copy_save_to_slot_io,
-                    rom_id,
-                    save_state,
-                    device_id,
-                    core_so,
-                    save_id,
-                    target_slot,
-                    info,
-                    server_saves,
-                    default_slot,
-                )
-            finally:
-                # The pre-flight (and the copy's own download/upload) mutate the
-                # in-memory aggregate; persist regardless of how the copy ends or
-                # the next sync mis-classifies (#1012).
-                await self._loop.run_in_executor(None, self._write_save_state, rom_id, save_state)
-
-            return result
+        return result

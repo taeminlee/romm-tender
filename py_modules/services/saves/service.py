@@ -28,6 +28,7 @@ import fork_pcsx2_saves
 import fork_ra_host
 import fork_ryubing
 import fork_states
+import fork_web_channel_saves
 
 from domain.iso_time import epoch_to_iso
 from domain.rom_save_sync_state import RomSaveSyncState
@@ -45,6 +46,7 @@ from services.saves.rom_info import RomInfoService, RomInfoServiceConfig
 from services.saves.slots import SlotsService, SlotsServiceConfig
 from services.saves.status import StatusService, StatusServiceConfig
 from services.saves.sync_engine import SyncEngine, SyncEngineConfig
+from services.saves.sync_engine._shape_refusal import live_save_answer
 from services.saves.sync_engine.devices import DeviceRegistry
 from services.saves.versions import VersionsService, VersionsServiceConfig
 
@@ -192,6 +194,8 @@ class SaveService:
                 log_debug=config.log_debug,
             ),
         )
+
+        self._sync_engine.fork_before_rom_sync = self._fork_web_channel_bridge  # fork (msu39)
 
         self._slots = SlotsService(
             config=SlotsServiceConfig(
@@ -567,6 +571,48 @@ class SaveService:
     async def sync_all_saves(self) -> dict[str, Any]:
         """Manual full sync of all ROMs with shortcuts (both directions)."""
         return await self._sync_engine.sync_all_saves()
+
+    async def _fork_web_channel_bridge(self, rom_id: int, save_answer: SaveAnswer | None = None) -> None:
+        """Fork addition (msu39): adopt a newer RomM web-player save into the slot (``fork_web_channel_saves``).
+
+        The sync engine awaits it under the ROM's lock, after its own gates, right
+        before the pre-launch, single-ROM and whole-device syncs of a ROM. Never raises.
+        """
+        try:
+            if not fork_web_channel_saves.enabled(self._settings):
+                return
+            rom_id = int(rom_id)
+            with self._uow_factory() as uow:
+                state = uow.rom_save_sync_states.get(rom_id)
+            if state is None or not (state.slot_confirmed and state.active_slot):
+                return
+            answer = save_answer or await asyncio.to_thread(live_save_answer, self._rom_info, rom_id)
+            if answer is None or not answer.syncable:
+                return
+            api = self._config.romm_api
+            device_id = self._device_registry.get_device_id()
+
+            async def list_saves() -> list[dict[str, Any]]:
+                return await asyncio.to_thread(lambda: api.list_saves(rom_id, device_id=device_id))
+
+            def unchanged_io() -> bool:
+                baselines = self.last_sync_hashes(rom_id)
+                files = self._rom_info.find_save_files(rom_id, save_answer=answer)
+                return fork_web_channel_saves.local_unchanged(files, baselines, self._save_file_store.content_hash)
+
+            async def is_unchanged() -> bool:
+                return await asyncio.to_thread(unchanged_io)
+
+            await fork_web_channel_saves.run(
+                rom_id,
+                active_slot=state.active_slot,
+                list_saves=list_saves,
+                is_unchanged=is_unchanged,
+                copy=lambda save_id, slot: self._copies.copy_save_to_slot_locked(rom_id, save_id, slot),
+                logger=self._config.logger,
+            )
+        except Exception as e:  # the normal sync must run regardless
+            self._config.logger.warning(f"web channel bridge failed for rom {rom_id}: {e}")
 
     async def resolve_sync_conflict(
         self,

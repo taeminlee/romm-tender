@@ -72,7 +72,7 @@ from services.saves.sync_engine.rollback import RollbackOrchestrator
 
 if TYPE_CHECKING:
     import logging
-    from collections.abc import Iterator
+    from collections.abc import Awaitable, Callable, Iterator
 
     from domain.save_answer import SaveAnswer
     from domain.save_layout import SaveLayout
@@ -248,6 +248,18 @@ class SyncEngine:
         # in-flight one, bounded so a stuck run never traps the launch path.
         # Sits OUTSIDE the per-ROM ``rom_lock`` — wraps the whole run body.
         self._device_gate = SaveSyncGate()
+        # Fork (msu39): ``fork_web_channel_saves`` bridge, set by SaveService; awaited
+        # under the ROM's lock right before its sync runs.
+        self.fork_before_rom_sync: Callable[[int, SaveAnswer | None], Awaitable[None]] | None = None
+
+    async def _fork_before_rom_sync(self, rom_id: int, save_answer: SaveAnswer | None = None) -> None:
+        hook = self.fork_before_rom_sync
+        if hook is None:
+            return
+        try:
+            await hook(rom_id, save_answer)
+        except Exception as e:  # never let the fork step stop the sync
+            self._logger.warning("fork_before_rom_sync(%s) failed: %s", rom_id, e)
 
     def rom_lock(self, rom_id: int) -> asyncio.Lock:
         """Return the lock for this rom_id, creating it lazily."""
@@ -804,6 +816,7 @@ class SyncEngine:
                 if failure is not None:
                     return failure
 
+                await self._fork_before_rom_sync(rom_id, save_answer)
                 uploaded, downloaded, errors, conflicts = await self._run_rom_sync(rom_id, save_answer=save_answer)
                 synced = uploaded + downloaded
 
@@ -969,6 +982,7 @@ class SyncEngine:
                 if failure is not None:
                     return failure
 
+                await self._fork_before_rom_sync(rom_id, save_answer)
                 uploaded, downloaded, errors, conflicts = await self._run_rom_sync(rom_id, save_answer=save_answer)
                 synced = uploaded + downloaded
 
@@ -1101,6 +1115,7 @@ class SyncEngine:
                         for rom_id_int in rom_ids:
                             rom_count += 1
                             async with self.rom_lock(rom_id_int):
+                                await self._fork_before_rom_sync(rom_id_int)
                                 uploaded, downloaded, errors, conflicts = await self._run_rom_sync(
                                     rom_id_int,
                                     require_confirmed=True,
