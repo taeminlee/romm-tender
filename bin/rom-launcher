@@ -74,6 +74,43 @@ ryubing_cleanup() {
 }
 ryubing_cleanup "$@"
 
+# Fork addition (0.33.2-msu41): PC-98 games run the RomM server's NP2kai core ("HB core", which lets
+# RetroArch's own achievements read PC-98 memory). Tender keeps it in RetroDECK's config folder at
+# retroarch/hb-cores/ (RetroDECK's own retroarch/cores is a link into its read-only flatpak) and
+# removes it when fork_np2kai_core is off. While that file exists, a PC-98 launch is pointed at it:
+# a `-L …/cores/np2kai_libretro.so` in the command becomes the hb-cores path, and a plain
+# `flatpak run net.retrodeck.retrodeck <rom>` gets the same `-e` override Tender bakes for libretro cores.
+hb_core_rel="retroarch/hb-cores/np2kai_libretro.so"
+hb_core_host="${HOME:-}/.var/app/net.retrodeck.retrodeck/config/$hb_core_rel"
+hb_core_box="/var/config/$hb_core_rel"
+np2kai_hb_core() {
+    [[ -n ${HOME:-} && -f $hb_core_host ]] || return 0
+    local arg pc98=0
+    for arg in "$@"; do
+        [[ $arg == *"/roms/pc98/"* ]] && pc98=1
+    done
+    [[ $pc98 == 1 ]] || return 0
+    local -a out=()
+    local replaced=0 has_e=0 app_at=-1 i=0
+    for arg in "$@"; do
+        [[ $arg == "-e" ]] && has_e=1
+        if [[ $arg == *"/var/config/retroarch/cores/np2kai_libretro.so"* ]]; then
+            arg=${arg//\/var\/config\/retroarch\/cores\/np2kai_libretro.so/$hb_core_box}
+            replaced=1
+        fi
+        [[ $app_at -lt 0 && $arg == "net.retrodeck.retrodeck" ]] && app_at=$i
+        out+=("$arg")
+        i=$((i + 1))
+    done
+    if [[ $replaced == 0 && $has_e == 0 && $app_at -ge 0 && ${out[0]:-} == "flatpak" && ${out[1]:-} == "run" ]]; then
+        out=("${out[@]:0:app_at+1}" -e "%EMULATOR_RETROARCH% -L $hb_core_box %ROM%" "${out[@]:app_at+1}")
+    fi
+    hb_args=("${out[@]}")
+}
+hb_args=("$@")
+np2kai_hb_core "$@"
+set -- "${hb_args[@]}"
+
 if lsfg_wanted "$@"; then
     exec "$lsfg_script" "$@"
 fi

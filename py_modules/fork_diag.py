@@ -251,6 +251,18 @@ def _file_listing(folders: tuple[str, ...]) -> str:
     return "\n".join(rows)
 
 
+def _np2kai_cores(ra: str) -> str:
+    """msu41: RetroDECK's cores entry (a folder, or a link into the flatpak) and Tender's HB core beside it."""
+    cores = os.path.join(ra, "cores")
+    rows = [
+        f"cores -> {os.readlink(cores)}"
+        if os.path.islink(cores)
+        else f"cores {'folder' if os.path.isdir(cores) else '(none)'}"
+    ]
+    rows.append(_file_listing((os.path.join(ra, "hb-cores"),)) or "hb-cores (none)")
+    return "\n".join(rows)
+
+
 def _retroarch_parts(user_home: str, roms_path: str) -> list[tuple[str, str]]:
     ra = retroarch_dir(user_home)
     bios = os.path.join(user_home, "retrodeck", "bios")
@@ -264,6 +276,7 @@ def _retroarch_parts(user_home: str, roms_path: str) -> list[tuple[str, str]]:
             ),
         ),
         ("pc98 bios", _file_listing((os.path.join(ra, "system", "np2kai"), os.path.join(bios, "np2kai")))),
+        ("pc98 cores", _np2kai_cores(ra)),
     ]
     parts.extend(
         (f"retroarch log {os.path.basename(log)}", _tail(log, 300))

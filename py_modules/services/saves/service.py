@@ -574,10 +574,13 @@ class SaveService:
             await self._fork_np2kai_core(int(rom_id), home, answer[-1], download)
 
     async def _fork_np2kai_core(self, rom_id: int, home: str, answer: Any, download: Any) -> None:
-        """Fork addition (msu40): the server's NP2kai core in RetroDECK's cores folder before a PC-98
-        game starts (``fork_np2kai_core``); runs on every PC-98 launch; never raises."""
+        """Fork addition (msu40, msu41): the server's NP2kai core in Tender's ``retroarch/hb-cores`` folder
+        before a PC-98 game starts (``fork_np2kai_core``; ``bin/rom-launcher`` then runs PC-98 with it);
+        runs on every PC-98 launch; never raises. Setting off removes it again."""
         try:
             if not fork_np2kai_core.enabled(self._settings):
+                if await asyncio.to_thread(fork_np2kai_core.retire, home):
+                    self._config.logger.info("NP2kai core: removed (fork_np2kai_core off)")
                 return
             if not isinstance(answer, dict) or not answer.get("enabled") or not answer.get("np2kai_core"):
                 return

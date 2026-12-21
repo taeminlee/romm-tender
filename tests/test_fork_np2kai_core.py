@@ -1,4 +1,4 @@
-"""Fork msu40: the RomM server's NP2kai core installed before a PC-98 launch."""
+"""Fork msu40/msu41: the RomM server's NP2kai core installed (in Tender's hb-cores folder) before a PC-98 launch."""
 
 from __future__ import annotations
 
@@ -6,11 +6,10 @@ import hashlib
 import json
 import os
 
-import pytest
-
 import fork_eden
 import fork_np2kai_core as nc
 import fork_pc98_live
+import pytest
 
 STOCK = b"stock retrodeck np2kai core"
 HB = b"patched hb np2kai core"
@@ -22,13 +21,20 @@ def _info(sha=HB_SHA, name="np2kai_libretro.so", url=URL):
     return {"url": url, "sha256": sha, "name": name}
 
 
-def _home(tmp_path, core: bytes | None = STOCK):
+def _home(tmp_path, core: bytes | None = STOCK, cores_link: bool = False):
+    """RetroDECK's config/retroarch with its cores entry: a plain folder holding *core*, or (like a real
+    Deck) a link into the flatpak that does not resolve outside the sandbox."""
     home = str(tmp_path / "home")
-    cores = os.path.join(home, ".var", "app", "net.retrodeck.retrodeck", "config", "retroarch", "cores")
-    os.makedirs(cores)
-    if core is not None:
-        with open(os.path.join(cores, "np2kai_libretro.so"), "wb") as f:
-            f.write(core)
+    ra = os.path.join(home, ".var", "app", "net.retrodeck.retrodeck", "config", "retroarch")
+    os.makedirs(ra)
+    cores = os.path.join(ra, "cores")
+    if cores_link:
+        os.symlink("/app/share/libretro/cores", cores)
+    else:
+        os.makedirs(cores)
+        if core is not None:
+            with open(os.path.join(cores, "np2kai_libretro.so"), "wb") as f:
+                f.write(core)
     return home
 
 
@@ -52,22 +58,35 @@ def _dir(home):
     return os.path.dirname(nc.core_path(home))
 
 
-def test_install_keeps_the_stock_core_once(tmp_path):
+def test_install_goes_to_tenders_own_folder(tmp_path):
     home = _home(tmp_path)
     dl = Server()
     assert nc.ensure(home, _info(), dl) == "installed"
     assert _read(nc.core_path(home)) == HB
-    assert _read(nc.core_path(home) + ".retrodeck-orig") == STOCK
+    assert nc.core_path(home).endswith("/config/retroarch/hb-cores/np2kai_libretro.so")
+    assert _read(nc.retrodeck_core_path(home)) == STOCK  # RetroDECK's core untouched
     assert dl.calls[0][0] == URL and os.path.dirname(dl.calls[0][1]) == _dir(home)
-    assert sorted(os.listdir(_dir(home))) == ["np2kai_libretro.so", "np2kai_libretro.so.retrodeck-orig"]
+    assert os.listdir(_dir(home)) == ["np2kai_libretro.so"]
+    assert os.stat(nc.core_path(home)).st_mode & 0o777 == 0o755
     with open(os.path.join(home, ".config", "romm-tender", "np2kai-core.json")) as f:
         assert json.load(f)["sha256"] == HB_SHA
 
 
-def test_install_without_a_stock_core_makes_no_backup(tmp_path):
-    home = _home(tmp_path, core=None)
+def test_cores_link_into_the_flatpak_works(tmp_path):
+    """msu40 failed here with FileExistsError on every launch (seen on a real Deck)."""
+    home = _home(tmp_path, cores_link=True)
     assert nc.ensure(home, _info(), Server()) == "installed"
-    assert os.listdir(_dir(home)) == ["np2kai_libretro.so"]
+    assert _read(nc.core_path(home)) == HB
+    assert os.readlink(os.path.dirname(nc.retrodeck_core_path(home))) == "/app/share/libretro/cores"
+
+
+def test_msu40_replacement_is_put_back(tmp_path):
+    home = _home(tmp_path, core=HB)
+    with open(nc.retrodeck_core_path(home) + ".retrodeck-orig", "wb") as f:
+        f.write(STOCK)
+    assert nc.ensure(home, _info(), Server()) == "installed"
+    assert _read(nc.retrodeck_core_path(home)) == STOCK
+    assert not os.path.exists(nc.retrodeck_core_path(home) + ".retrodeck-orig")
 
 
 def test_already_current_downloads_nothing(tmp_path, monkeypatch):
@@ -82,28 +101,29 @@ def test_already_current_downloads_nothing(tmp_path, monkeypatch):
 
 
 def test_current_without_state_is_hashed_once(tmp_path):
-    home = _home(tmp_path, core=HB)
+    home = _home(tmp_path)
+    os.makedirs(_dir(home))
+    with open(nc.core_path(home), "wb") as f:
+        f.write(HB)
     dl = Server()
     assert nc.ensure(home, _info(), dl) == "current"
     assert dl.calls == []
-    assert not os.path.exists(nc.core_path(home) + ".retrodeck-orig")
 
 
-def test_stock_core_restored_by_an_update_is_replaced_again(tmp_path):
+def test_a_new_server_core_replaces_the_old_one(tmp_path):
     home = _home(tmp_path)
     assert nc.ensure(home, _info(), Server()) == "installed"
-    with open(nc.core_path(home), "wb") as f:  # RetroDECK update puts its own core back
-        f.write(b"newer stock core")
-    assert nc.ensure(home, _info(), Server()) == "installed"
-    assert _read(nc.core_path(home)) == HB
-    assert _read(nc.core_path(home) + ".retrodeck-orig") == STOCK  # first backup kept
+    new = b"rebuilt hb core"
+    assert nc.ensure(home, _info(sha=hashlib.sha256(new).hexdigest()), Server(new)) == "installed"
+    assert _read(nc.core_path(home)) == new
 
 
 def test_sha_mismatch_leaves_the_old_core_and_no_temp(tmp_path):
     home = _home(tmp_path)
-    r = nc.ensure(home, _info(), Server(b"corrupt download"))
+    assert nc.ensure(home, _info(), Server()) == "installed"
+    r = nc.ensure(home, _info(sha="1" * 64), Server(b"corrupt download"))
     assert r.startswith("failed:")
-    assert _read(nc.core_path(home)) == STOCK
+    assert _read(nc.core_path(home)) == HB
     assert os.listdir(_dir(home)) == ["np2kai_libretro.so"]
 
 
@@ -117,18 +137,18 @@ def test_download_error_is_reported_not_raised(tmp_path):
 
     r = nc.ensure(home, _info(), boom)
     assert r.startswith("failed:") and "connection reset" in r
-    assert _read(nc.core_path(home)) == STOCK
-    assert os.listdir(_dir(home)) == ["np2kai_libretro.so"]
+    assert not os.path.exists(nc.core_path(home))
+    assert os.listdir(_dir(home)) == []
 
 
-def test_existing_backup_is_never_overwritten(tmp_path):
+def test_retire_removes_the_core_and_state(tmp_path):
     home = _home(tmp_path)
-    backup = nc.core_path(home) + ".retrodeck-orig"
-    with open(backup, "wb") as f:
-        f.write(b"the real original")
     assert nc.ensure(home, _info(), Server()) == "installed"
-    assert _read(backup) == b"the real original"
-    assert _read(nc.core_path(home)) == HB
+    assert nc.retire(home) is True
+    assert not os.path.exists(nc.core_path(home))
+    assert not os.path.exists(os.path.join(home, ".config", "romm-tender", "np2kai-core.json"))
+    assert nc.retire(home) is False
+    assert _read(nc.retrodeck_core_path(home)) == STOCK
 
 
 @pytest.mark.parametrize(
@@ -149,7 +169,7 @@ def test_missing_or_malformed_info_is_skipped(tmp_path, info):
     home = _home(tmp_path)
     dl = Server()
     assert nc.ensure(home, info, dl) == "skipped"
-    assert dl.calls == [] and _read(nc.core_path(home)) == STOCK
+    assert dl.calls == [] and not os.path.exists(nc.core_path(home))
 
 
 def test_no_retrodeck_is_skipped(tmp_path):
@@ -188,12 +208,18 @@ def _svc(tmp_path, monkeypatch, system, answer=None, setting=None):
     real = nc.ensure
     monkeypatch.setattr(nc, "ensure", lambda *a: calls.append(a) or real(*a))
     started: list[bool] = []
-    monkeypatch.setattr(fork_pc98_live, "start", lambda *a, **k: started.append(os.path.isfile(nc.core_path(home) + ".retrodeck-orig")) or {"started": False})
+
+    def start(*a, **k):
+        started.append(os.path.isfile(nc.core_path(home)))
+        return {"started": False}
+
+    monkeypatch.setattr(fork_pc98_live, "start", start)
     svc, _fake = make_service(tmp_path)
     if setting is not None:
         svc._config.settings["fork_np2kai_core"] = setting
     _install_rom(svc, tmp_path, system=system, file_name="game.hdi" if system == "pc98" else "pokemon.gba")
-    client = Client(answer if answer is not None else {"enabled": True, "host": "https://romm.example/hb/ra", "np2kai_core": _info()})
+    offered = {"enabled": True, "host": "https://romm.example/hb/ra", "np2kai_core": _info()}
+    client = Client(answer if answer is not None else offered)
     svc._config.romm_api._client = client
     return svc, home, calls, started, client
 
@@ -212,13 +238,18 @@ async def test_pre_launch_installs_the_core_for_pc98(tmp_path, monkeypatch, capl
 async def test_pre_launch_leaves_other_systems_alone(tmp_path, monkeypatch):
     svc, home, calls, _s, _c = _svc(tmp_path, monkeypatch, "gba")
     await svc.pre_launch_sync(42)
-    assert calls == [] and _read(nc.core_path(home)) == STOCK
+    assert calls == [] and not os.path.exists(nc.core_path(home))
 
 
-async def test_pre_launch_setting_off(tmp_path, monkeypatch):
+async def test_pre_launch_setting_off_removes_the_core(tmp_path, monkeypatch, caplog):
+    caplog.set_level("INFO")
     svc, home, calls, _s, _c = _svc(tmp_path, monkeypatch, "pc98", setting=False)
+    os.makedirs(_dir(home))
+    with open(nc.core_path(home), "wb") as f:
+        f.write(HB)
     await svc.pre_launch_sync(42)
-    assert calls == [] and _read(nc.core_path(home)) == STOCK
+    assert calls == [] and not os.path.exists(nc.core_path(home))
+    assert "NP2kai core: removed" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -231,4 +262,4 @@ async def test_pre_launch_setting_off(tmp_path, monkeypatch):
 async def test_pre_launch_needs_enabled_and_an_offered_core(tmp_path, monkeypatch, answer):
     svc, home, calls, _s, _c = _svc(tmp_path, monkeypatch, "pc98", answer=answer)
     await svc.pre_launch_sync(42)
-    assert calls == [] and _read(nc.core_path(home)) == STOCK
+    assert calls == [] and not os.path.exists(nc.core_path(home))
