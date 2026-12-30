@@ -36,6 +36,7 @@ falls back to a plain download, unchanged.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
@@ -54,7 +55,7 @@ from domain.artwork_paths import (
     staging_filename,
     with_tmp_suffix,
 )
-from domain.cover_refresh import cover_ts_only_change, scan_cover_refresh_candidates
+from domain.cover_refresh import cover_ts_only_change, fresh_cover_source, scan_cover_refresh_candidates
 from domain.sync_stage import SyncStage
 from lib.errors import RommNotFoundError, classify_error
 from lib.list_result import ErrorCode
@@ -83,7 +84,6 @@ class _CoverWrite:
 _COVER_PROGRESS_INTERVAL = 50
 
 if TYPE_CHECKING:
-    import asyncio
     import logging
     from collections.abc import Awaitable, Callable
 
@@ -207,26 +207,10 @@ class ArtworkService:
         total = len(all_roms)
         cover_target = f"Preparing covers for {label}" if label else "Preparing covers"
 
-        for i, rom in enumerate(all_roms):
-            if is_cancelling():
-                return cover_paths
-
-            processed = i + 1
-            if processed == 1 or processed == total or processed % _COVER_PROGRESS_INTERVAL == 0:
-                await emit_progress(
-                    SyncStage.FETCHING,
-                    current=processed,
-                    total=total,
-                    message=f"{cover_target} ({processed}/{total})",
-                    step=progress_step,
-                    total_steps=progress_total_steps,
-                    sub_stage="covers",
-                )
-
-            cover_url = rom.get("path_cover_large") or rom.get("path_cover_small")
+        async def fetch_cover(rom):
+            cover_url = fresh_cover_source(rom)
             if not cover_url:
-                continue
-
+                return
             rom_id = rom["id"]
             cache_path = self._cache_path(rom_id)
             existing, stored_source = self._resolve_cached_cover(rom_id, cache_path, grid, cover_url)
@@ -234,8 +218,7 @@ class ArtworkService:
                 cover_paths[rom_id] = existing
                 if applied_sources is not None:
                     applied_sources[rom_id] = cover_url
-                continue
-
+                return
             try:
                 result = await self._loop.run_in_executor(
                     None,
@@ -251,6 +234,32 @@ class ArtworkService:
                     applied_sources[rom_id] = result.applied_source
             except Exception as e:
                 self._logger.warning(f"Failed to download artwork for {rom['name']}: {e}")
+
+        # At most four network transfers in flight. Frontend Steam artwork IPC
+        # remains sequential; downloaded covers live on disk.
+        async def progress(processed):
+            await emit_progress(
+                SyncStage.FETCHING,
+                current=processed,
+                total=total,
+                message=f"{cover_target} ({processed}/{total})",
+                step=progress_step,
+                total_steps=progress_total_steps,
+                sub_stage="covers",
+            )
+
+        for start in range(0, total, 4):
+            if is_cancelling():
+                return cover_paths
+            if start == 0:
+                await progress(1)
+            completed = min(start + 4, total)
+            await asyncio.gather(*(fetch_cover(rom) for rom in all_roms[start:completed]))
+            milestone = (completed // _COVER_PROGRESS_INTERVAL) * _COVER_PROGRESS_INTERVAL
+            if start < milestone <= completed:
+                await progress(milestone)
+            if completed == total and total != 1 and milestone != total:
+                await progress(total)
 
         return cover_paths
 
@@ -375,26 +384,39 @@ class ArtworkService:
         refresh_target = f"Refreshing covers for {label}" if label else "Refreshing covers"
         refreshed: list[dict[str, int]] = []
         total = len(changed)
-        for i, (rom_id, app_id, cover_url) in enumerate(changed):
-            if is_cancelling():
-                break
-            processed = i + 1
-            if processed == 1 or processed == total or processed % _COVER_PROGRESS_INTERVAL == 0:
-                await emit_progress(
-                    SyncStage.FETCHING,
-                    current=processed,
-                    total=total,
-                    message=f"{refresh_target} ({processed}/{total})",
-                    step=progress_step,
-                    total_steps=progress_total_steps,
-                    sub_stage="covers",
-                )
+
+        async def refresh_one(item):
+            rom_id, app_id, cover_url = item
             stored_source = registry.get(str(rom_id), {}).get("cover_source")
             ok = await self._loop.run_in_executor(
                 None, self._refresh_one_cover_io, rom_id, app_id, cover_url, grid, url_covers.get(rom_id), stored_source
             )
             if ok:
-                refreshed.append({"rom_id": rom_id, "app_id": app_id})
+                return {"rom_id": rom_id, "app_id": app_id}
+            return None
+
+        for start in range(0, total, 4):
+            batch = []
+            for item in changed[start : start + 4]:
+                if is_cancelling():
+                    break
+                batch.append(item)
+            if not batch:
+                break
+            processed = start + 1
+            await emit_progress(
+                SyncStage.FETCHING,
+                current=processed,
+                total=total,
+                message=f"{refresh_target} ({processed}/{total})",
+                step=progress_step,
+                total_steps=progress_total_steps,
+                sub_stage="covers",
+            )
+            results = await asyncio.gather(*(refresh_one(item) for item in batch))
+            refreshed.extend(item for item in results if item is not None)
+            if len(batch) < min(4, total - start):
+                break
         if refreshed:
             self._logger.info(f"Cover refresh: {len(refreshed)} of {total} changed cover(s) re-downloaded")
         return refreshed
@@ -772,7 +794,7 @@ class ArtworkService:
         if not rom:
             return {"base64": None}
 
-        cover_url = rom.get("path_cover_large") or rom.get("path_cover_small")
+        cover_url = fresh_cover_source(rom)
         if not cover_url:
             return {"base64": None}
 
@@ -839,7 +861,7 @@ class ArtworkService:
                 "message": "Could not fetch ROM from server",
             }
 
-        cover_url = rom.get("path_cover_large") or rom.get("path_cover_small")
+        cover_url = fresh_cover_source(rom)
         if not cover_url:
             return {
                 "success": False,

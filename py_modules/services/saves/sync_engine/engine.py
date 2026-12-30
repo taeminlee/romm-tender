@@ -909,7 +909,8 @@ class SyncEngine:
                     return save_shape_skip(save_answer)
 
                 try:
-                    await self._loop.run_in_executor(None, self._romm_api.heartbeat)
+                    probe = self._romm_api.heartbeat_once if upload_only and hasattr(self._romm_api, "heartbeat_once") else self._romm_api.heartbeat
+                    await self._loop.run_in_executor(None, probe)
                 except Exception as e:
                     return self._heartbeat_failure_result("post_exit_sync", e)
 

@@ -245,7 +245,7 @@ class CheckpointWorker:
                 self.inhibitor.terminate()
             self.inhibitor = None
 
-    def capture_now(self) -> Path | None:
+    def capture_now(self, force_flush: bool = False) -> Path | None:
         if not self.digest or not self.enabled():
             return None
         if content_crc(command(self.port, "GET_STATUS"), self.stem) != self.crc:
@@ -253,7 +253,7 @@ class CheckpointWorker:
         target = self.folder / f"{self.prefix}{time.time_ns()}.pending"
         working = target.with_suffix(".capture")
         saved = capture(self.home, self.stem, self.port, self.slot, working)
-        if self.on_flush and (self.flush_future is None or self.flush_future.done()):
+        if force_flush and self.on_flush and (self.flush_future is None or self.flush_future.done()):
             self.flush_future = self.on_flush()
         if saved:
             self.logger.info("Tender checkpoint recorded for ROM %s", self.rom_id)
@@ -454,7 +454,7 @@ class CheckpointWorker:
                             if b"boolean true" in line:
                                 # logind normally gives delay inhibitors five seconds.
                                 sleep_deadline = time.monotonic() + 4.5
-                                pending = self.capture_now()
+                                pending = self.capture_now(force_flush=True)
                                 while (
                                     (pending and pending.exists())
                                     or (self.flush_future and not self.flush_future.done())

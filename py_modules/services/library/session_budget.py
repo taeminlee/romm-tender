@@ -134,7 +134,7 @@ class SessionBudgetMonitor:
         except Exception as e:  # fail-open: the baseline read must never block a sync
             self._logger.debug(f"Session-budget run-start baseline read skipped: {e}")
 
-    async def measure_rss(self) -> int | None:
+    async def measure_rss(self, *, settle_growth: bool = False) -> int | None:
         """Read RSS, GC-settling it first only when it matters — the measure seam.
 
         Reads RSS raw first (no GC). When the raw reading is already below
@@ -160,7 +160,10 @@ class SessionBudgetMonitor:
                 box.budget_measure_unavailable_logged = True
                 self._logger.debug("Session-budget measurement unavailable: renderer RSS not readable")
                 return None
-            if raw_kb < GC_SKIP_BELOW_KB:
+            baseline = box.run_start_rss_kb
+            grew = (settle_growth and baseline is not None and raw_kb >= 1_000_000
+                    and raw_kb - baseline >= 100_000)
+            if raw_kb < GC_SKIP_BELOW_KB and not grew:
                 return raw_kb
             await self._loop.run_in_executor(None, self._renderer_gc)
             rss_kb = await self._loop.run_in_executor(None, self._renderer_rss)

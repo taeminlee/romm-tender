@@ -38,6 +38,9 @@ def fresh_cover_source(rom: dict[str, Any]) -> str | None:
     ``path_cover_small``, the embedded ``?ts=…`` cache-buster included),
     compared as an opaque string. An empty string counts as no cover.
     """
+    slug = str(rom.get("platform_slug") or rom.get("platform_fs_slug") or "").lower().replace("-", "").replace("_", "")
+    if slug in {"pc98", "pc9800"}:
+        return rom.get("path_cover_small") or rom.get("path_cover_large") or None
     return rom.get("path_cover_large") or rom.get("path_cover_small") or None
 
 

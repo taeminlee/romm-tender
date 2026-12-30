@@ -18,6 +18,7 @@ import urllib.parse
 from typing import TYPE_CHECKING, Any
 
 import fork_autostates
+import fork_live_sram
 import fork_azahar_saves
 import fork_dolphin_saves
 import fork_eden
@@ -339,19 +340,44 @@ class SaveService:
         await self._fork_pc98_live(rom_id, start=True)
         result = await self._sync_engine.pre_launch_sync(rom_id)
         if result.get("success") and result.get("message") != DEVICE_SYNC_DISABLED and not result.get("conflicts"):
-            await self._fork_auto_states(rom_id)
+            await self.prepare_local_launch(rom_id)
         return result
 
     async def post_exit_sync(self, rom_id: int) -> dict[str, Any]:
         """Upload changed saves after game exit."""
+        was_live = fork_live_sram.active(int(rom_id))
+        await asyncio.to_thread(fork_live_sram.stop, int(rom_id))
         await asyncio.to_thread(fork_autostates.stop, int(rom_id))
         result = await self._sync_engine.post_exit_sync(rom_id)
+        if was_live and fork_eden._home:
+            if result.get("success") and not result.get("conflicts"):
+                fork_live_sram.clear_pending(fork_eden._home, int(rom_id))
+            else:
+                fork_live_sram.mark_pending(fork_eden._home, int(rom_id))
         await self._fork_eden_saves(rom_id, fork_eden_saves.after_exit)
         await self._fork_pc98_live(rom_id, start=False)
         await self._fork_pc98_saves(rom_id, fork_pc98_saves.after_exit)
         await self._fork_pc98_live(rom_id, start=False, check_state=True)
         await self._fork_dir_saves(rom_id, "after")
         return result
+
+    async def prepare_local_launch(self, rom_id: int) -> dict[str, Any]:
+        """Local-only setup, including launches that skip the online preflight."""
+        await self._fork_auto_states(rom_id)
+        return {"success": True}
+
+    async def retry_pending_sram(self) -> None:
+        home = fork_eden._home
+        if not home or not self._sync_engine.is_save_sync_enabled():
+            return
+        for rom_id in fork_live_sram.pending_ids(home):
+            if fork_live_sram.active(rom_id):
+                continue
+            result = await self._sync_engine.post_exit_sync(rom_id, upload_only=True)
+            if result.get("success") and not result.get("conflicts") and not result.get("errors"):
+                fork_live_sram.clear_pending(home, rom_id)
+            elif result.get("reason") in {"offline", "server_unreachable"}:
+                break
 
     async def _fork_auto_states(self, rom_id: int) -> None:
         """Start the RetroArch-only checkpoint worker without delaying the launch."""
@@ -361,7 +387,9 @@ class SaveService:
                 return self._sync_engine.is_save_sync_enabled() and bool(
                     self._settings.get("fork_auto_states", True)
                 )
-            if not home or not enabled():
+            if not home or not self._sync_engine.is_save_sync_enabled():
+                return
+            if fork_live_sram.active(int(rom_id)):
                 return
             with self._uow_factory() as uow:
                 install = uow.rom_installs.get(int(rom_id))
@@ -386,6 +414,22 @@ class SaveService:
                     self._sync_engine.post_exit_sync(rom_id, upload_only=True), self._loop
                 )
 
+            port = fork_ra_host.command_port(home)
+            interval = fork_ra_host.read_key(cfg, "autosave_interval")
+            try:
+                current_interval = int(interval or 0)
+            except ValueError:
+                current_interval = 0
+            if current_interval <= 0 or current_interval > 2:
+                await asyncio.to_thread(fork_ra_host.write_key, cfg, "autosave_interval", "2")
+            paths = await asyncio.to_thread(self._rom_info.expected_save_files, rom_id)
+            await asyncio.to_thread(
+                fork_live_sram.start, home, int(rom_id), [entry["path"] for entry in paths],
+                lambda: fork_autostates.matches_content(fork_autostates.command(port, "GET_STATUS"), stem),
+                self._sync_engine.is_save_sync_enabled, upload_live_sram, self._config.logger,
+            )
+            if not enabled():
+                return
             await asyncio.to_thread(
                 fork_autostates.start, home, int(rom_id), stem, str(core),
                 fork_ra_host.command_port(home), self._config.romm_api._client,
@@ -611,7 +655,7 @@ class SaveService:
             def download(path: str, dest: str) -> Any:
                 return client.download(path, dest)
 
-            r = await asyncio.to_thread(fork_ra_host.sync, home, fetch, download)
+            r = await asyncio.to_thread(fork_ra_host.sync, home, fetch, download, offline=True)
             if r.get("changed") or r.get("reason") not in ("ok", "disabled", "no_addon"):
                 self._config.logger.info(f"RomM RA host: {r}")
         except Exception as e:  # settings must never block the game

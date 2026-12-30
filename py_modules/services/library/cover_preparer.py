@@ -36,6 +36,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from domain.cover_refresh import fresh_cover_source
 from domain.sync_diff import BIND_ROM_ID_KEY
 
 if TYPE_CHECKING:
@@ -119,7 +120,7 @@ class CoverPreparer:
         return {
             int(rom["id"]): applied_sources.get(int(rom["id"])) or source
             for rom in artwork_roms
-            if int(rom["id"]) in cover_paths and (source := rom.get("path_cover_large") or rom.get("path_cover_small"))
+            if int(rom["id"]) in cover_paths and (source := fresh_cover_source(rom))
         }
 
     async def _download_artwork(

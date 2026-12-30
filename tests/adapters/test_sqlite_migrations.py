@@ -81,7 +81,7 @@ def _set_user_version(db_path: str, version: int) -> None:
 # + 019_add_collection_sync_state + 020_add_fetch_generation
 # + 021_add_rom_fs_size + 022_rename_collection_kind_user_to_standard
 # + 023_add_rom_install_launchable).
-_SHIPPED_VERSION = 24
+_SHIPPED_VERSION = 25
 
 # Tables after every shipped migration: the v1 set plus 006's play-session outbox,
 # 012's per-platform completion stamp, and 019's per-collection completion stamp,

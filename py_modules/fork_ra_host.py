@@ -38,6 +38,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 import fork_game_config
+import fork_ra_offline
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -214,7 +215,7 @@ def _sync_extras(path: str, st: dict[str, Any], want: dict[str, str]) -> list[st
     return changed
 
 
-def sync(user_home: str, fetch: Callable[[], Any], download: Callable[[str, str], Any] | None = None) -> dict[str, Any]:
+def sync(user_home: str, fetch: Callable[[], Any], download: Callable[[str, str], Any] | None = None, *, offline: bool = False) -> dict[str, Any]:
     """Apply the server's RomM RA setting to retroarch.cfg; never raises on a bad answer.
     ``download(url_path, dest)`` saves a file from the RomM server (the notification font)."""
     try:
@@ -231,6 +232,17 @@ def sync(user_home: str, fetch: Callable[[], Any], download: Callable[[str, str]
     host = answer.get("host")
     if answer.get("enabled") and not (isinstance(host, str) and _HOST.match(host)):
         return {"reason": "bad_host"}
+    if offline and answer.get("enabled"):
+        try:
+            upstream = host
+            host = fork_ra_offline.start(user_home, upstream)
+            st["offline_upstream"] = upstream
+        except (OSError, ValueError):
+            # An occupied loopback port must never prevent online play.
+            host = answer.get("host")
+    elif offline:
+        fork_ra_offline.stop()
+        st.pop("offline_upstream", None)
     had_state = bool(st)
     extras = _sync_extras(path, st, _wanted_extras(user_home, answer, download))
     res: dict[str, Any]
@@ -255,6 +267,20 @@ def sync(user_home: str, fetch: Callable[[], Any], download: Callable[[str, str]
     if extras:
         res["changed"] = True
         res["extras"] = extras
-    if res["changed"] or (had_state and not st):
+    if res["changed"] or (had_state and not st) or st.get("offline_upstream"):
         _save_state(user_home, st)
     return res
+
+
+def start_cached_proxy(user_home: str) -> bool:
+    state = _load_state(user_home)
+    upstream = state.get("offline_upstream")
+    if not isinstance(upstream, str) or not _HOST.match(upstream):
+        return False
+    if read_host(cfg_path(user_home)) != fork_ra_offline.LOCAL_HOST:
+        return False
+    try:
+        fork_ra_offline.start(user_home, upstream)
+        return True
+    except (OSError, ValueError):
+        return False

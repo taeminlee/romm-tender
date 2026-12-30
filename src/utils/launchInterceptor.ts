@@ -27,6 +27,7 @@ import {
   checkCoreChange,
   probeReachability,
   preLaunchSync,
+  prepareLocalLaunch,
   checkLocalDrift,
   logInfo,
   logError,
@@ -226,6 +227,7 @@ async function relaunch(appId: number, romId: number, admission: PruneLeaseAdmis
     showToast("Launch cancelled — try again");
     return;
   }
+  try { await prepareLocalLaunch(romId); } catch { /* local setup is best effort */ }
   bareRelaunch(appId);
 }
 

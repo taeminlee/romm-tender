@@ -261,6 +261,7 @@ class SyncOrchestrator:
         try:
             await self.emit_progress(SyncStage.DISCOVERING, message="Fetching platforms...")
             work_queue = await self._fetcher.build_work_queue()
+            await self._fetcher.prime_platform_batches(work_queue)
 
             all_roms: list[dict[str, Any]] = []
             platform_rom_ids: set[int] = set()
@@ -459,6 +460,7 @@ class SyncOrchestrator:
             await self.emit_progress(SyncStage.ERROR, message=_msg, running=False)
             return {"success": False, "reason": _reason, "message": _msg}
         finally:
+            self._fetcher.clear_platform_batches()
             box.finish_run(run_id)
 
     async def _fetch_preview_unit(
@@ -710,6 +712,7 @@ class SyncOrchestrator:
         try:
             try:
                 work_queue = await self._fetcher.build_work_queue()
+                await self._fetcher.prime_platform_batches(work_queue)
             except asyncio.CancelledError:
                 await self._finish_sync(_SYNC_CANCELLED)
                 raise
@@ -878,6 +881,7 @@ class SyncOrchestrator:
             # Single run-scoped termination point for every exit path (success,
             # cancel, error, zero-unit) — resets to IDLE only if ``run_id``
             # still owns the slot (#1202).
+            self._fetcher.clear_platform_batches()
             box.finish_run(run_id)
 
     def _stamp_component_group_keys(self, roms: list[dict[str, Any]], resident_keys: dict[int, str]) -> None:
@@ -1247,7 +1251,7 @@ class SyncOrchestrator:
         restart_recommended = False
         memory_delta_kb: int | None = None
         try:
-            rss_kb = await self._session_budget.measure_rss()
+            rss_kb = await self._session_budget.measure_rss(settle_growth=True)
             memory_delta_kb = session_memory_delta(self._sync_state.run_start_rss_kb, rss_kb)
             if not cancelled:
                 restart_recommended = rss_kb is not None and post_run_advisory(rss_kb)

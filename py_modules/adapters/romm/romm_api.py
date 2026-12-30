@@ -140,6 +140,12 @@ class RommApiAdapter:
             f"/api/roms?platform_ids={platform_id}&limit={limit}&offset={offset}{_LIST_AGGREGATIONS_DISABLED}&with_total=false"
         )
 
+    def list_roms_for_platforms(self, platform_ids: list[int], limit: int, offset: int) -> dict[str, Any]:
+        query = urllib.parse.urlencode({"platform_ids": platform_ids}, doseq=True)
+        return self._client.request(
+            f"/api/roms?{query}&limit={limit}&offset={offset}{_LIST_AGGREGATIONS_DISABLED}&with_total=false"
+        )
+
     def list_platform_rom_ids(self, platform_id: int) -> dict[str, Any]:
         return self._client.request(
             f"/api/roms?platform_ids={platform_id}&limit=1&with_rom_id_index=true"

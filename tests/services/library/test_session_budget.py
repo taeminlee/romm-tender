@@ -183,6 +183,15 @@ class TestSessionBudgetMonitor:
         assert plugin._renderer_rss.calls == 1  # a single raw read, no re-read
 
     @pytest.mark.asyncio
+    async def test_terminal_growth_settles_renderer_below_normal_floor(self, plugin):
+        budget = plugin._sync_service._session_budget
+        plugin._renderer_rss.rss_kb = 1_100_000
+        await budget.record_run_start_baseline()
+        plugin._renderer_rss.rss_kb = 1_300_000
+        assert await budget.measure_rss(settle_growth=True) == 1_300_000
+        assert plugin._renderer_gc.calls == 1
+
+    @pytest.mark.asyncio
     async def test_gc_fires_and_rereads_at_or_above_floor(self, plugin):
         budget = plugin._sync_service._session_budget
         plugin._renderer_gc.result = True

@@ -1038,6 +1038,7 @@ export const ensureDeviceRegistered = callable<[], { success: boolean; device_id
 export const listDevices = callable<[], ListDevicesResponse>("list_devices");
 export type SaveStatusResult = SaveStatus | CallableFailure;
 export const getSaveStatus = callable<[number], SaveStatusResult>("get_save_status");
+export const prepareLocalLaunch = callable<[number], BackendResult>("prepare_local_launch");
 export const preLaunchSync = callable<
   [number],
   {

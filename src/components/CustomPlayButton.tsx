@@ -32,6 +32,7 @@ import {
   removeRom,
   debugLog,
   preLaunchSync,
+  prepareLocalLaunch,
   getSaveStatus,
   isCallableFailure,
   logError,
@@ -673,6 +674,9 @@ export const CustomPlayButton: FC<CustomPlayButtonProps> = ({ appId }) => { // N
         setState("play");
         return;
       }
+    }
+    if (romId) {
+      try { await prepareLocalLaunch(romId); } catch { /* local setup is best effort */ }
     }
     markLaunchSkipped(appId);
     SteamClient.Apps.RunGame(gameId, "", -1, 100);

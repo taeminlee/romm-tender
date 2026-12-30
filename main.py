@@ -121,6 +121,9 @@ class Plugin:
     async def _main(self):  # Decky lifecycle — must be async
         fork_ryubing.configure(decky.DECKY_USER_HOME)
         fork_eden.configure(decky.DECKY_USER_HOME)
+        import fork_ra_host
+
+        await asyncio.to_thread(fork_ra_host.start_cached_proxy, decky.DECKY_USER_HOME)
         self.loop = asyncio.get_running_loop()
 
         # ── 1. Wire adapters ────────────────────────────────────────────────
@@ -168,6 +171,7 @@ class Plugin:
             )
         )
         self._save_sync_service = services["save_sync_service"]
+        self._pending_sram_task = self.loop.create_task(self._retry_pending_sram())
         self._playtime_service = services["playtime_service"]
         self._sync_service = services["sync_service"]
         self._download_service = services["download_service"]
@@ -219,7 +223,27 @@ class Plugin:
         self._migration_service.detect_save_sort_change()
         decky.logger.info("Tender pluginloaded")
 
+    async def _retry_pending_sram(self):
+        while True:
+            await asyncio.sleep(30)
+            try:
+                import fork_ra_offline
+
+                fork_ra_offline.retry_pending()
+                await self._save_sync_service.retry_pending_sram()
+            except Exception as error:
+                decky.logger.warning(f"Pending SRAM retry failed: {error}")
+
     async def _unload(self):  # Decky lifecycle — must be async
+        import fork_live_sram
+        import fork_ra_offline
+
+        task = getattr(self, "_pending_sram_task", None)
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        await asyncio.to_thread(fork_live_sram.stop_all)
+        await asyncio.to_thread(fork_ra_offline.stop)
         self._sync_service.shutdown()
         await self._prune_service.shutdown()
         await self._download_service.shutdown()
@@ -872,6 +896,11 @@ class Plugin:
 
     async def check_core_change(self, rom_id):
         return self._save_sync_service.check_core_change(rom_id)
+
+    @migration_blocked
+    @prune_active_blocked
+    async def prepare_local_launch(self, rom_id):
+        return await self._save_sync_service.prepare_local_launch(rom_id)
 
     @migration_blocked
     @prune_active_blocked

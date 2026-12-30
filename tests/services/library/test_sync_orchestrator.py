@@ -1414,6 +1414,24 @@ class TestBuildWorkQueue:
 
 class TestFetchPlatformUnit:
     @pytest.mark.asyncio
+    async def test_cold_platforms_share_one_request(self, plugin, fake_romm_api):
+        _use_fake_romm(plugin, fake_romm_api)
+        calls = []
+        def batch(ids, limit, offset):
+            calls.append(ids)
+            return {"items": [{"id": 10, "platform_id": 1, "name": "A"},
+                              {"id": 20, "platform_id": 2, "name": "B"}]}
+        fake_romm_api.list_roms_for_platforms = batch
+        units = [WorkUnit(type="platform", id=1, name="GBA", slug="gba", rom_count=1),
+                 WorkUnit(type="platform", id=2, name="SNES", slug="snes", rom_count=1)]
+        fetcher = plugin._sync_service._fetcher
+        await fetcher.prime_platform_batches(units)
+        for unit, expected in zip(units, [10, 20], strict=True):
+            rows, skipped = await fetcher.fetch_platform_unit(unit)
+            assert not skipped and [row["id"] for row in rows] == [expected]
+        assert calls == [[1, 2]]
+
+    @pytest.mark.asyncio
     async def test_delta_merges_changed_added_and_removed_roms(self, plugin, fake_romm_api):
         import json
         from datetime import datetime

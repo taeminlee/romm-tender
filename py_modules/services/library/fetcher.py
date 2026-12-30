@@ -137,6 +137,8 @@ class LibraryFetcher:
         self._log_debug = config.log_debug
         self._uow_factory = config.uow_factory
         self._sync_state = config.sync_state_box
+        self._bulk_platform_rows: dict[str, tuple[list[dict[str, Any]], str]] = {}
+        self._prefetched_deltas: dict[str, tuple[tuple[list[dict[str, Any]], bool] | None, str]] = {}
         self._emit_progress = config.emit_progress
 
     # ── Platform metadata callables ──────────────────────────────
@@ -996,6 +998,73 @@ class LibraryFetcher:
             sub_stage="fetch",
         )
 
+    def clear_platform_batches(self) -> None:
+        self._bulk_platform_rows.clear()
+        self._prefetched_deltas.clear()
+
+    async def prime_platform_batches(self, units: list[WorkUnit]) -> None:
+        """Batch cold platform metadata into shared pages, with exact count validation."""
+        self.clear_platform_batches()
+        if not hasattr(self._romm_api, "list_roms_for_platforms"):
+            return
+        with self._uow_factory() as uow:
+            cold = [
+                unit
+                for unit in units
+                if unit.type == "platform"
+                and (not (stamp := uow.platform_sync_state.get(unit.slug)) or not stamp.snapshot_json)
+            ]
+        warm = [unit for unit in units if unit.type == "platform" and unit not in cold]
+        since = (datetime.now(UTC) - timedelta(seconds=5)).isoformat()
+        # Bound resident metadata and the number of query parameters. Large platforms
+        # keep their existing paginated path.
+        batch = []
+        count = 0
+        for unit in cold:
+            if unit.rom_count > LIST_PAGE_SIZE:
+                continue
+            if batch and count + unit.rom_count > LIST_PAGE_SIZE:
+                await self._fetch_platform_batch(batch, since)
+                batch, count = [], 0
+            batch.append(unit)
+            count += unit.rom_count
+        if batch:
+            await self._fetch_platform_batch(batch, since)
+        # Warm platforms need two lightweight requests each. Bound concurrency
+        # avoids paying the entire tunnel RTT serially for every platform.
+        for start in range(0, len(warm), 3):
+            self._check_cancelling()
+            group = warm[start : start + 3]
+            results = await asyncio.gather(*(self._fetch_platform_delta(unit) for unit in group))
+            for unit, result in zip(group, results, strict=True):
+                self._prefetched_deltas[unit.slug] = (result, since)
+
+    async def _fetch_platform_batch(self, units: list[WorkUnit], since: str) -> None:
+        if len(units) < 2:
+            return
+        self._check_cancelling()
+        try:
+            ids = [int(unit.id) for unit in units]
+            expected = sum(unit.rom_count for unit in units)
+            page = await self._loop.run_in_executor(
+                None, self._romm_api.list_roms_for_platforms, ids, LIST_PAGE_SIZE, 0
+            )
+            rows = page["items"]
+            if len(rows) != expected or len({row["id"] for row in rows}) != expected:
+                return
+            groups = {platform_id: [] for platform_id in ids}
+            for row in rows:
+                groups[row["platform_id"]].append(row)
+            for unit in units:
+                if len(groups[int(unit.id)]) != unit.rom_count:
+                    return
+            for unit in units:
+                self._bulk_platform_rows[unit.slug] = (groups[int(unit.id)], since)
+        except SyncCancelled:
+            raise
+        except Exception as error:
+            self._logger.info(f"Platform batch fallback: {error}")
+
     def supports_platform_delta(self) -> bool:
         return hasattr(self._romm_api, "list_platform_rom_ids")
 
@@ -1011,9 +1080,7 @@ class LibraryFetcher:
             cached = {row["id"]: row for row in json.loads(stamp.snapshot_json)}
             if len(cached) != stamp.rom_count:
                 return None
-            if datetime.now(UTC) - datetime.fromisoformat(stamp.completed_at).astimezone(
-                UTC
-            ) > timedelta(days=7):
+            if datetime.now(UTC) - datetime.fromisoformat(stamp.completed_at).astimezone(UTC) > timedelta(days=7):
                 return None
             index, page = await asyncio.gather(
                 self._loop.run_in_executor(None, self._romm_api.list_platform_rom_ids, int(unit.id)),
@@ -1102,10 +1169,22 @@ class LibraryFetcher:
         if unit.type != "platform":
             raise ValueError(f"fetch_platform_unit called with non-platform unit type={unit.type}")
 
+        batch = self._bulk_platform_rows.pop(unit.slug, None)
+        if batch is not None:
+            rows, since = batch
+            for row in rows:
+                row.pop("files", None)
+            self._sync_state.platform_fetch_since[unit.slug] = since
+            return self._decorate_reconstructed(rows, unit.name, unit.slug, int(unit.id)), False
+
         fetch_since = (datetime.now(UTC) - timedelta(seconds=5)).isoformat()
         self._sync_state.platform_fetch_since.pop(unit.slug, None)
         if self.supports_platform_delta():
-            delta = await self._fetch_platform_delta(unit)
+            prefetched = self._prefetched_deltas.pop(unit.slug, None)
+            if prefetched is not None:
+                delta, fetch_since = prefetched
+            else:
+                delta = await self._fetch_platform_delta(unit)
             if delta is not None:
                 if not delta[1]:
                     self._sync_state.platform_fetch_since[unit.slug] = fetch_since
