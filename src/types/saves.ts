@@ -10,6 +10,7 @@ export interface SaveSyncSettings {
   save_sync_enabled: boolean;
   sync_before_launch: boolean;
   sync_after_exit: boolean;
+  fork_auto_states?: boolean;
   default_slot: string;
   autocleanup_limit: number;
 }

@@ -2725,3 +2725,75 @@ class TestQuarantineBackupRetention:
 
         assert save.read_bytes() == b"keep"
         assert list(outside.iterdir()) == []
+
+
+class TestLiveUpload:
+    @staticmethod
+    def run_live(svc):
+        engine = svc._sync_engine
+        state, device_id = engine._read_sync_inputs(42)
+        result = engine.do_sync_rom_saves(42, state, device_id, engine.resolve_core(42), "default", upload_only=True)
+        engine._write_save_state(42, state)
+        return result
+
+    def test_live_upload_copies_sram(self, tmp_path):
+        svc, fake = make_service(tmp_path)
+        _enable_sync_with_device(svc)
+        _install_rom(svc, tmp_path)
+        source = _create_save(tmp_path, content=b"live user progress")
+        uploaded, downloaded, errors, conflicts = self.run_live(svc)
+        assert (uploaded, downloaded, errors, conflicts) == (1, 0, [], [])
+        assert source.read_bytes() == b"live user progress"
+        assert _require_save_state(svc, 42).files["pokemon.srm"].last_sync_hash == _file_md5(str(source))
+
+    def test_live_sync_never_downloads_over_running_sram(self, tmp_path):
+        svc, fake = make_service(tmp_path)
+        _enable_sync_with_device(svc)
+        _install_rom(svc, tmp_path)
+        source = _create_save(tmp_path, content=b"unchanged local")
+        fake.saves[100] = _server_save_with_syncs(
+            device_syncs=[{"device_id": "device-1", "is_current": False}],
+        )
+        _seed_save_state_dict(
+            svc,
+            42,
+            {
+                "files": {
+                    "pokemon.srm": {
+                        "tracked_save_id": 100,
+                        "last_sync_hash": _file_md5(str(source)),
+                        "last_sync_server_updated_at": "2025-01-01T00:00:00Z",
+                    }
+                }
+            },
+        )
+        assert self.run_live(svc) == (0, 0, [], [])
+        assert not any(c[0] == "download_save_content" for c in fake.call_log)
+        assert source.read_bytes() == b"unchanged local"
+
+    def test_live_upload_conflict_never_downgrades_to_download(self, tmp_path):
+        svc, fake = make_service(tmp_path)
+        _enable_sync_with_device(svc)
+        _install_rom(svc, tmp_path)
+        source = _create_save(tmp_path, content=b"in-sync local")
+        fake.seed_foreign_save(
+            42,
+            uploaded_by="device-B",
+            slot="default",
+            updated_at="2026-03-01T00:00:00Z",
+            content=b"newer from device B",
+        )
+        _seed_save_state_dict(
+            svc,
+            42,
+            {
+                "active_slot": "default",
+                "slot_confirmed": True,
+                "files": {"pokemon.srm": {"last_sync_hash": _file_md5(str(source))}},
+            },
+        )
+        uploaded, downloaded, errors, conflicts = self.run_live(svc)
+        assert uploaded == downloaded == 0
+        assert errors or conflicts
+        assert not any(c[0] == "download_save_content" for c in fake.call_log)
+        assert source.read_bytes() == b"in-sync local"

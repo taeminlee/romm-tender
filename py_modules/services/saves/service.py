@@ -17,6 +17,7 @@ import os
 import urllib.parse
 from typing import TYPE_CHECKING, Any
 
+import fork_autostates
 import fork_azahar_saves
 import fork_dolphin_saves
 import fork_eden
@@ -35,6 +36,7 @@ from domain.iso_time import epoch_to_iso
 from domain.rom_save_sync_state import RomSaveSyncState
 from lib.list_result import ErrorCode
 from services.saves._config import SaveServiceConfig
+from services.saves._messages import DEVICE_SYNC_DISABLED
 from services.saves._settings import (
     ALLOWED_SETTINGS_KEYS,
     sanitize_setting,
@@ -335,10 +337,14 @@ class SaveService:
         await self._fork_game_config(rom_id)
         await self._fork_ra_host(rom_id)
         await self._fork_pc98_live(rom_id, start=True)
-        return await self._sync_engine.pre_launch_sync(rom_id)
+        result = await self._sync_engine.pre_launch_sync(rom_id)
+        if result.get("success") and result.get("message") != DEVICE_SYNC_DISABLED and not result.get("conflicts"):
+            await self._fork_auto_states(rom_id)
+        return result
 
     async def post_exit_sync(self, rom_id: int) -> dict[str, Any]:
         """Upload changed saves after game exit."""
+        await asyncio.to_thread(fork_autostates.stop, int(rom_id))
         result = await self._sync_engine.post_exit_sync(rom_id)
         await self._fork_eden_saves(rom_id, fork_eden_saves.after_exit)
         await self._fork_pc98_live(rom_id, start=False)
@@ -346,6 +352,47 @@ class SaveService:
         await self._fork_pc98_live(rom_id, start=False, check_state=True)
         await self._fork_dir_saves(rom_id, "after")
         return result
+
+    async def _fork_auto_states(self, rom_id: int) -> None:
+        """Start the RetroArch-only checkpoint worker without delaying the launch."""
+        try:
+            home = fork_eden._home
+            def enabled() -> bool:
+                return self._sync_engine.is_save_sync_enabled() and bool(
+                    self._settings.get("fork_auto_states", True)
+                )
+            if not home or not enabled():
+                return
+            with self._uow_factory() as uow:
+                install = uow.rom_installs.get(int(rom_id))
+            if install is None or not install.file_path:
+                return
+            core, _label = self._config.active_core.active_core_for_rom(rom_id)
+            if not core:
+                return
+            stem = fork_states.launch_stem(install.file_path, install.rom_dir if install.system == "pc98" else None)
+            if not stem:
+                return
+            device_id = self._device_registry.get_device_id()
+            if not device_id:
+                return
+            cfg = fork_ra_host.cfg_path(home)
+            if not os.path.isfile(cfg):
+                return
+            if fork_ra_host.read_key(cfg, "network_cmd_enable") != "true":
+                await asyncio.to_thread(fork_ra_host.write_key, cfg, "network_cmd_enable", "true")
+            def upload_live_sram():
+                return asyncio.run_coroutine_threadsafe(
+                    self._sync_engine.post_exit_sync(rom_id, upload_only=True), self._loop
+                )
+
+            await asyncio.to_thread(
+                fork_autostates.start, home, int(rom_id), stem, str(core),
+                fork_ra_host.command_port(home), self._config.romm_api._client,
+                self._config.logger, enabled, device_id, upload_live_sram,
+            )
+        except Exception as error:
+            self._config.logger.warning("Tender checkpoint setup failed: %s", error)
 
     async def _fork_eden_saves(self, rom_id: int, step: Any) -> None:
         """Fork addition (msu23): carry an Eden Switch game's saves (``fork_eden_saves``); never raises."""

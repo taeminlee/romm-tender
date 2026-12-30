@@ -316,6 +316,7 @@ class SyncEngine:
         default_slot: str | None = None,
         autocleanup_limit: int | None = None,
         save_answer: SaveAnswer | None = None,
+        upload_only: bool = False,
     ) -> tuple[int, int, list[str], list[dict[str, Any]]]:
         """Sync saves for a single ROM (delegate to :class:`MatrixExecutor`).
 
@@ -325,7 +326,14 @@ class SyncEngine:
         absent it, the matrix takes its own.
         """
         return self._matrix.sync_rom_saves(
-            rom_id, save_state, device_id, core_so, default_slot, autocleanup_limit, save_answer=save_answer
+            rom_id,
+            save_state,
+            device_id,
+            core_so,
+            default_slot,
+            autocleanup_limit,
+            save_answer=save_answer,
+            **({"upload_only": True} if upload_only else {}),
         )
 
     def do_download_save(
@@ -610,6 +618,7 @@ class SyncEngine:
         session_id: int | None = None,
         session_counts: list[int] | None = None,
         save_answer: SaveAnswer | None = None,
+        upload_only: bool = False,
     ) -> tuple[int, int, list[str], list[dict[str, Any]]]:
         """Read inputs → sync in executor → persist, for one ROM under its lock.
 
@@ -688,6 +697,7 @@ class SyncEngine:
                         default_slot,
                         cleanup_limit,
                         save_answer=save_answer,
+                        **({"upload_only": True} if upload_only else {}),
                     ),
                 )
                 await self._loop.run_in_executor(None, self._write_save_state, rom_id, save_state)
@@ -849,7 +859,7 @@ class SyncEngine:
             # never routes into the offline/launch-gate flow (#1489).
             return {"success": True, "message": DEVICE_SYNC_DISABLED, "synced": 0}
 
-    async def post_exit_sync(self, rom_id: int) -> dict[str, Any]:
+    async def post_exit_sync(self, rom_id: int, *, upload_only: bool = False) -> dict[str, Any]:
         """Upload changed saves after game exit."""
         self._logger.info("post_exit_sync called for rom_id=%d", rom_id)
         rom_id = int(rom_id)
@@ -875,7 +885,7 @@ class SyncEngine:
                         "blocked_by_migration": True,
                     }
 
-                if not sync_after_exit(self._settings):
+                if not upload_only and not sync_after_exit(self._settings):
                     self._logger.info("post_exit_sync skipped: sync_after_exit disabled")
                     return {"success": True, "message": "Post-exit sync disabled", "synced": 0}
 
@@ -901,7 +911,11 @@ class SyncEngine:
                 if failure is not None:
                     return failure
 
-                uploaded, downloaded, errors, conflicts = await self._run_rom_sync(rom_id, save_answer=save_answer)
+                uploaded, downloaded, errors, conflicts = await self._run_rom_sync(
+                    rom_id,
+                    save_answer=save_answer,
+                    **({"upload_only": True, "require_confirmed": True} if upload_only else {}),
+                )
                 synced = uploaded + downloaded
 
                 self._logger.info(

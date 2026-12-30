@@ -51,7 +51,7 @@ _MAX_PLAY_SESSION_PAGES = 50
 # every ``/api/roms`` list request unless disabled. The plugin reads only
 # ``items`` / ``total`` from the list endpoints, so both are turned off to skip
 # that server-side work. Appended to every list-endpoint query string.
-_LIST_AGGREGATIONS_DISABLED = "&with_char_index=false&with_filter_values=false"
+_LIST_AGGREGATIONS_DISABLED = "&with_char_index=false&with_filter_values=false&with_rom_id_index=false&with_provider_metadata=false"
 
 # Public pairing-code exchange endpoint (unauthenticated — the code is the credential).
 _PAIRING_CODE_ENDPOINT = "/api/client-tokens/exchange"
@@ -135,7 +135,7 @@ class RommApiAdapter:
 
     def list_roms(self, platform_id: int, limit: int = LIST_PAGE_SIZE, offset: int = 0) -> dict[str, Any]:
         return self._client.request(
-            f"/api/roms?platform_ids={platform_id}&limit={limit}&offset={offset}{_LIST_AGGREGATIONS_DISABLED}"
+            f"/api/roms?platform_ids={platform_id}&limit={limit}&offset={offset}{_LIST_AGGREGATIONS_DISABLED}&with_total=false"
         )
 
     def list_roms_updated_after(
@@ -200,7 +200,7 @@ class RommApiAdapter:
         self, collection_id: int, limit: int = LIST_PAGE_SIZE, offset: int = 0
     ) -> dict[str, Any]:
         return self._client.request(
-            f"/api/roms?collection_id={collection_id}&limit={limit}&offset={offset}{_LIST_AGGREGATIONS_DISABLED}"
+            f"/api/roms?collection_id={collection_id}&limit={limit}&offset={offset}{_LIST_AGGREGATIONS_DISABLED}&with_total=false"
         )
 
     def list_collection_roms_updated_after(
@@ -227,14 +227,14 @@ class RommApiAdapter:
     ) -> dict[str, Any]:
         encoded_id = urllib.parse.quote(str(virtual_id), safe="")
         return self._client.request(
-            f"/api/roms?virtual_collection_id={encoded_id}&limit={limit}&offset={offset}{_LIST_AGGREGATIONS_DISABLED}"
+            f"/api/roms?virtual_collection_id={encoded_id}&limit={limit}&offset={offset}{_LIST_AGGREGATIONS_DISABLED}&with_total=false"
         )
 
     def list_roms_by_smart_collection(
         self, smart_id: int, limit: int = LIST_PAGE_SIZE, offset: int = 0
     ) -> dict[str, Any]:
         return self._client.request(
-            f"/api/roms?smart_collection_id={smart_id}&limit={limit}&offset={offset}{_LIST_AGGREGATIONS_DISABLED}"
+            f"/api/roms?smart_collection_id={smart_id}&limit={limit}&offset={offset}{_LIST_AGGREGATIONS_DISABLED}&with_total=false"
         )
 
     # ── Firmware / BIOS ───────────────────────────────────────────────

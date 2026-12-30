@@ -90,6 +90,14 @@ export const SaveSyncSection: FC<SaveSyncSectionProps> = ({
                 />
               </PanelSectionRow>
               <PanelSectionRow>
+                <ToggleField
+                  label="Automatic RetroArch checkpoints"
+                  description="Sync a compatible save state every two minutes and before sleep"
+                  checked={saveSyncSettings.fork_auto_states ?? true}
+                  onChange={(value) => onSettingChange({ fork_auto_states: value })}
+                />
+              </PanelSectionRow>
+              <PanelSectionRow>
                 <Field
                   label="Default Save Slot"
                   description={`${saveSyncSettings.default_slot} — applies to new games and games without a per-game slot override`}

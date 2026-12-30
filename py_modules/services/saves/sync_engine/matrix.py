@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import contextlib
 import os
+import shutil
+import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
@@ -114,6 +116,7 @@ class SyncRunOptions:
 
     default_slot: str | None = None
     autocleanup_limit: int | None = None
+    upload_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -613,22 +616,41 @@ class MatrixExecutor:
             # RomM stacks versions on create, so the limit is sent here alone.
             # ``planned_group`` lets the POST catch a dedup-to-non-head response
             # (#1482) and route it through the same 409 backstop below.
-            self.do_upload_save(
-                ctx.rom_id,
-                local_path,
-                filename,
-                ctx.save_state,
-                ctx.device_id,
-                ctx.system,
-                ctx.core_so,
-                None,
-                options.default_slot,
-                autocleanup_limit=options.autocleanup_limit,
-                overwrite=False,
-                planned_group=server_candidates,
+            workspace = (
+                tempfile.TemporaryDirectory(prefix="tender-live-save-")
+                if options.upload_only
+                else contextlib.nullcontext()
             )
+            with workspace as directory:
+                upload_path = local_path
+                if directory is not None:
+                    upload_path = os.path.join(directory, os.path.basename(filename))
+                    before = os.stat(local_path)
+                    shutil.copy2(local_path, upload_path)
+                    after = os.stat(local_path)
+                    if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+                        return None
+                    if self._save_file_store.content_hash(upload_path) != local_hash:
+                        return None
+                self.do_upload_save(
+                    ctx.rom_id,
+                    upload_path,
+                    filename,
+                    ctx.save_state,
+                    ctx.device_id,
+                    ctx.system,
+                    ctx.core_so,
+                    None,
+                    options.default_slot,
+                    autocleanup_limit=options.autocleanup_limit,
+                    overwrite=False,
+                    planned_group=server_candidates,
+                )
             return TransferDirection.UPLOAD
         except RommConflictError:
+            if options.upload_only:
+                sink.errors.append(f"{filename}: live upload deferred because the server save changed")
+                return None
             return self._handle_upload_409(
                 ctx=ctx,
                 filename=filename,
@@ -742,6 +764,8 @@ class MatrixExecutor:
                     sink=sink,
                 )
             if isinstance(action, Download):
+                if options.upload_only:
+                    return None
                 self.do_download_save(
                     action.server_save,
                     ctx.saves_dir,
@@ -912,6 +936,7 @@ class MatrixExecutor:
         default_slot: str | None = None,
         autocleanup_limit: int | None = None,
         save_answer: SaveAnswer | None = None,
+        upload_only: bool = False,
     ) -> tuple[int, int, list[str], list[dict[str, Any]]]:
         """Sync saves for a single ROM, mutating *save_state* in memory.
 
@@ -979,7 +1004,9 @@ class MatrixExecutor:
         errors: list[str] = []
         conflicts: list[dict[str, Any]] = []
         sink = DispatchSink(errors=errors, conflicts=conflicts)
-        options = SyncRunOptions(default_slot=default_slot, autocleanup_limit=autocleanup_limit)
+        options = SyncRunOptions(
+            default_slot=default_slot, autocleanup_limit=autocleanup_limit, upload_only=upload_only
+        )
         ctx = RomDispatchContext(
             rom_id=rom_id,
             save_state=save_state,

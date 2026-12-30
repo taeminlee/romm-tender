@@ -53,6 +53,7 @@ def save_sync_settings_view(settings: dict[str, Any]) -> dict[str, Any]:
         "save_sync_enabled": save_sync_enabled(settings),
         "sync_before_launch": sync_before_launch(settings),
         "sync_after_exit": sync_after_exit(settings),
+        "fork_auto_states": bool(settings.get("fork_auto_states", True)),
         "default_slot": resolve_default_slot(settings),
         "autocleanup_limit": autocleanup_limit(settings),
     }
@@ -74,7 +75,7 @@ def sanitize_setting(key: str, value: object) -> tuple[object, bool]:
         return (coerced if coerced else "autosave"), False  # empty -> "autosave"
     if key == "autocleanup_limit":
         return max(1, int(value)), False  # type: ignore[arg-type]
-    if key in ("save_sync_enabled", "sync_before_launch", "sync_after_exit"):
+    if key in ("save_sync_enabled", "sync_before_launch", "sync_after_exit", "fork_auto_states"):
         return bool(value), False
     return value, False
 
@@ -84,6 +85,7 @@ ALLOWED_SETTINGS_KEYS = frozenset(
         "save_sync_enabled",
         "sync_before_launch",
         "sync_after_exit",
+        "fork_auto_states",
         "default_slot",
         "autocleanup_limit",
     }

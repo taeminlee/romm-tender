@@ -96,7 +96,7 @@ class TestListRoms:
         client.request.return_value = {"items": [], "total": 0}
         api.list_roms(5, limit=25, offset=10)
         client.request.assert_called_once_with(
-            "/api/roms?platform_ids=5&limit=25&offset=10&with_char_index=false&with_filter_values=false"
+            "/api/roms?platform_ids=5&limit=25&offset=10&with_char_index=false&with_filter_values=false&with_rom_id_index=false&with_provider_metadata=false&with_total=false"
         )
 
     def test_default_page_size_and_disabled_aggregations(self):
@@ -106,7 +106,7 @@ class TestListRoms:
         client.request.return_value = {"items": [], "total": 0}
         api.list_roms(5)
         client.request.assert_called_once_with(
-            "/api/roms?platform_ids=5&limit=500&offset=0&with_char_index=false&with_filter_values=false"
+            "/api/roms?platform_ids=5&limit=500&offset=0&with_char_index=false&with_filter_values=false&with_rom_id_index=false&with_provider_metadata=false&with_total=false"
         )
 
 
@@ -670,7 +670,7 @@ class TestListRomsByCollection:
         client.request.return_value = {"items": [], "total": 0}
         api.list_roms_by_collection(7, limit=25, offset=10)
         client.request.assert_called_once_with(
-            "/api/roms?collection_id=7&limit=25&offset=10&with_char_index=false&with_filter_values=false"
+            "/api/roms?collection_id=7&limit=25&offset=10&with_char_index=false&with_filter_values=false&with_rom_id_index=false&with_provider_metadata=false&with_total=false"
         )
 
 
@@ -731,7 +731,7 @@ class TestListRomsBySmartCollection:
         client.request.return_value = {"items": [], "total": 0}
         api.list_roms_by_smart_collection(7, limit=25, offset=10)
         client.request.assert_called_once_with(
-            "/api/roms?smart_collection_id=7&limit=25&offset=10&with_char_index=false&with_filter_values=false"
+            "/api/roms?smart_collection_id=7&limit=25&offset=10&with_char_index=false&with_filter_values=false&with_rom_id_index=false&with_provider_metadata=false&with_total=false"
         )
 
     def test_default_pagination(self):
@@ -739,7 +739,7 @@ class TestListRomsBySmartCollection:
         client.request.return_value = {"items": [], "total": 0}
         api.list_roms_by_smart_collection(1)
         client.request.assert_called_once_with(
-            "/api/roms?smart_collection_id=1&limit=500&offset=0&with_char_index=false&with_filter_values=false"
+            "/api/roms?smart_collection_id=1&limit=500&offset=0&with_char_index=false&with_filter_values=false&with_rom_id_index=false&with_provider_metadata=false&with_total=false"
         )
 
     def test_propagates_http_error(self):

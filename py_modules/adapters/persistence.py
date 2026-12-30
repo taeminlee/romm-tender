@@ -88,6 +88,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "save_sync_enabled": False,
     "sync_before_launch": True,
     "sync_after_exit": True,
+    "fork_auto_states": True,
     "default_slot": "autosave",
     "autocleanup_limit": 10,
     "device_name": None,
