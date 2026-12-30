@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { isNewer, forkVersionKey, fetchNewest, installRelease, INSTALL_TYPE_REINSTALL } from "./ForkUpdateBanner";
+import { readFileSync } from "node:fs";
+import { isNewer, forkVersionKey, fetchNewest, installRelease, INSTALL_TYPE_REINSTALL, FORK_VERSION } from "./ForkUpdateBanner";
 describe("fork version", () => {
+  it("matches the packaged manifest", () => {
+    const manifest = JSON.parse(readFileSync("plugin.json", "utf8")) as { version: string };
+    expect(FORK_VERSION).toBe(manifest.version);
+  });
   it("compares msu numbers", () => {
     expect(isNewer("0.33.1-msu5", "0.33.1-msu4")).toBe(true);
     expect(isNewer("0.33.1-msu10", "0.33.1-msu9")).toBe(true);

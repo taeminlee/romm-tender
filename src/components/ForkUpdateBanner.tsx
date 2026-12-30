@@ -2,7 +2,7 @@
 //
 // Plugins installed from a URL get no updates from the Decky store, so each
 // fork release meant typing its URL again. This banner asks GitHub for the
-// newest fork release (taeminlee/romm-tender, tags `tender-v0.33.1-msuN`),
+// newest fork release (taeminlee/romm-tender, tags `tender-v<version>`),
 // and when it is newer than the running build offers one button that hands
 // the release zip to Decky Loader's own installer
 // (`utilities/install_plugin`, install type UPDATE). Decky shows its usual
@@ -15,8 +15,8 @@
 import { useEffect, useState, FC } from "react";
 import { PanelSection, PanelSectionRow, ButtonItem, Field } from "@decky/ui";
 
-/** This build's version; must match plugin.json. */
-export const FORK_VERSION = "0.33.2-msu40";
+/** This build's version must match plugin.json (verified by the release test). */
+export const FORK_VERSION = "0.33.2-msu44";
 const PLUGIN_NAME = "Tender";
 const RELEASES_API = "https://api.github.com/repos/taeminlee/romm-tender/releases?per_page=20";
 const CACHE_KEY = "tender-fork-update";

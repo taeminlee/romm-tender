@@ -30,6 +30,11 @@ export const ForkForceUpdate: FC = () => {
         setText("GitHub 에서 설치할 릴리스를 찾지 못했습니다.");
         return;
       }
+      if (isNewer(current, rel.version)) {
+        setState("failed");
+        setText(`현재 ${current}이 GitHub 최신 릴리스 ${rel.version}보다 최신입니다.`);
+        return;
+      }
       setState("asking");
       const type = isNewer(rel.version, current) ? INSTALL_TYPE_UPDATE : INSTALL_TYPE_REINSTALL;
       if (!(await installRelease(rel, type))) {
