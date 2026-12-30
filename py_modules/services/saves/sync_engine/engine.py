@@ -317,6 +317,7 @@ class SyncEngine:
         autocleanup_limit: int | None = None,
         save_answer: SaveAnswer | None = None,
         upload_only: bool = False,
+        prefetched_saves: list[dict[str, Any]] | None = None,
     ) -> tuple[int, int, list[str], list[dict[str, Any]]]:
         """Sync saves for a single ROM (delegate to :class:`MatrixExecutor`).
 
@@ -334,6 +335,7 @@ class SyncEngine:
             autocleanup_limit,
             save_answer=save_answer,
             **({"upload_only": True} if upload_only else {}),
+            **({"prefetched_saves": prefetched_saves} if prefetched_saves is not None else {}),
         )
 
     def do_download_save(
@@ -619,6 +621,7 @@ class SyncEngine:
         session_counts: list[int] | None = None,
         save_answer: SaveAnswer | None = None,
         upload_only: bool = False,
+        prefetched_saves: list[dict[str, Any]] | None = None,
     ) -> tuple[int, int, list[str], list[dict[str, Any]]]:
         """Read inputs → sync in executor → persist, for one ROM under its lock.
 
@@ -698,6 +701,7 @@ class SyncEngine:
                         cleanup_limit,
                         save_answer=save_answer,
                         **({"upload_only": True} if upload_only else {}),
+                        **({"prefetched_saves": prefetched_saves} if prefetched_saves is not None else {}),
                     ),
                 )
                 await self._loop.run_in_executor(None, self._write_save_state, rom_id, save_state)
@@ -736,7 +740,9 @@ class SyncEngine:
             )
             response = await self._loop.run_in_executor(
                 None,
-                lambda: self._retry.with_retry(lambda: self._romm_api.negotiate_sync(device_id or "", inventory)),
+                lambda: self._retry.with_retry(
+                    lambda: self._romm_api.negotiate_sync(device_id or "", inventory, rom_ids=[rom_id])
+                ),
             )
             return response["session_id"]
         except RommSyncDisabledError:
@@ -1054,13 +1060,18 @@ class SyncEngine:
         the server-side sync-disabled 400 (:class:`RommSyncDisabledError`), which
         is re-raised so the whole sweep aborts with a visible policy reason (#1489).
         """
+        rom_ids = await self._loop.run_in_executor(None, self._installed_rom_ids)
+        if not rom_ids or len(rom_ids) > 500:
+            return None
         full_inventory = await self._loop.run_in_executor(None, self._build_inventory, None)
         if not full_inventory:
             return None
         try:
             response = await self._loop.run_in_executor(
                 None,
-                lambda: self._retry.with_retry(lambda: self._romm_api.negotiate_sync(device_id or "", full_inventory)),
+                lambda: self._retry.with_retry(
+                    lambda: self._romm_api.negotiate_sync(device_id or "", full_inventory, rom_ids=rom_ids)
+                ),
             )
             # Read the key INSIDE the guard: a 200 body missing session_id must
             # degrade like a failure (session_id None → per-ROM sessions), not
@@ -1071,6 +1082,21 @@ class SyncEngine:
         except Exception as e:
             self._logger.warning("sync_all_saves: negotiate session open failed (%s) — per-ROM sessions", e)
             return None
+
+    async def _prefetch_save_list(self, rom_ids: list[int], device_id: str | None) -> dict[int, list[dict[str, Any]]]:
+        if not hasattr(self._romm_api, "list_saves_for_roms"):
+            return {}
+        try:
+            rows = await self._loop.run_in_executor(
+                None, lambda: self._romm_api.list_saves_for_roms(rom_ids, device_id=device_id)
+            )
+            grouped: dict[int, list[dict[str, Any]]] = {rom_id: [] for rom_id in rom_ids}
+            for row in rows:
+                grouped[row["rom_id"]].append(row)
+            return grouped
+        except Exception as exc:
+            self._log_debug(f"Scoped save listing unavailable: {exc}")
+            return {}
 
     async def sync_all_saves(self) -> dict[str, Any]:
         """Manual full sync of all ROMs with shortcuts (both directions)."""
@@ -1126,7 +1152,10 @@ class SyncEngine:
                     self._log_debug(f"sync_all_saves: {len(rom_ids)} ROMs to check")
 
                     try:
-                        for rom_id_int in rom_ids:
+                        prefetched: dict[int, list[dict[str, Any]]] = {}
+                        for index, rom_id_int in enumerate(rom_ids):
+                            if index % 50 == 0:
+                                prefetched = await self._prefetch_save_list(rom_ids[index : index + 50], device_id)
                             rom_count += 1
                             async with self.rom_lock(rom_id_int):
                                 await self._fork_before_rom_sync(rom_id_int)
@@ -1135,6 +1164,9 @@ class SyncEngine:
                                     require_confirmed=True,
                                     session_id=session_id,
                                     session_counts=session_counts if session_id is not None else None,
+                                    **(
+                                        {"prefetched_saves": prefetched[rom_id_int]} if rom_id_int in prefetched else {}
+                                    ),
                                 )
                             total_synced += uploaded + downloaded
                             total_errors.extend(errors)

@@ -169,6 +169,12 @@ class RommRomReader(Protocol):
         """
         ...
 
+    def list_platform_rom_ids(self, platform_id: int) -> dict[str, Any]: ...
+
+    def list_collection_rom_ids(self, collection_id: str, kind: str) -> dict[str, Any]: ...
+
+    def list_roms_by_ids(self, rom_ids: list[int]) -> dict[str, Any]: ...
+
     def list_roms_updated_after(
         self,
         platform_id: int,
@@ -357,7 +363,11 @@ class RommSaveApi(Protocol):
         """Delete the given save ids via ``POST /api/saves/delete``."""
         ...
 
-    def negotiate_sync(self, device_id: str, saves: list[ClientSaveState]) -> SyncNegotiateResponse:
+    def list_saves_for_roms(self, rom_ids: list[int], *, device_id: str | None = None) -> list[dict[str, Any]]: ...
+
+    def negotiate_sync(
+        self, device_id: str, saves: list[ClientSaveState], *, rom_ids: list[int] | None = None
+    ) -> SyncNegotiateResponse:
         """Open a 4.9 sync session: POST the device inventory, get the planned operations.
 
         The server detects (``upload`` / ``download`` / ``conflict`` / ``no_op``)

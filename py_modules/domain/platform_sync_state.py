@@ -36,6 +36,8 @@ class PlatformSyncState:
     completed_at: str
     rom_count: int
     fetch_id: str | None = None
+    snapshot_json: str | None = None
+    snapshot_since: str | None = None
 
     @classmethod
     def stamp(cls, *, platform_slug: str, at: str, rom_count: int, fetch_id: str | None = None) -> PlatformSyncState:

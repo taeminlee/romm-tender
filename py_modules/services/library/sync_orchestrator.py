@@ -318,6 +318,10 @@ class SyncOrchestrator:
             restamp_platform_count = await self._loop.run_in_executor(
                 None, self._local_library_reader.do_count_unstamped_platforms, set(slug_to_name)
             )
+            if self._fetcher.supports_platform_delta():
+                restamp_platform_count = max(
+                    restamp_platform_count, len(set(slug_to_name) & box.platform_fetch_since.keys())
+                )
             # Collapse to one entry per sibling group (ADR-0021) so the preview
             # counts games, not individual dumps: a multi-version game becomes one
             # shortcut and its unbound siblings stop reading as perpetual "new".

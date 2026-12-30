@@ -44,7 +44,7 @@ class SyncOperation(TypedDict):
     carries no resolution directive; the client owns resolution.
     """
 
-    action: Literal["upload", "download", "conflict", "no_op"]
+    action: Literal["upload", "download", "conflict", "no_op", "delete"]
     rom_id: int
     file_name: str
     reason: str
@@ -64,6 +64,7 @@ class SyncNegotiateResponse(TypedDict):
     total_download: int
     total_conflict: int
     total_no_op: int
+    total_delete: NotRequired[int]
 
 
 class SyncSession(TypedDict):

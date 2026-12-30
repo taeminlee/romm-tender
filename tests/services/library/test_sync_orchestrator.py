@@ -26,6 +26,7 @@ migration.
 
 import asyncio
 import os
+from datetime import UTC
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -1412,6 +1413,43 @@ class TestBuildWorkQueue:
 
 
 class TestFetchPlatformUnit:
+    @pytest.mark.asyncio
+    async def test_delta_merges_changed_added_and_removed_roms(self, plugin, fake_romm_api):
+        import json
+        from datetime import datetime
+
+        from domain.platform_sync_state import PlatformSyncState
+
+        _use_fake_romm(plugin, fake_romm_api)
+        now = datetime.now(UTC).isoformat()
+        cached = [
+            {"id": 10, "name": "A", "updated_at": now},
+            {"id": 11, "name": "B", "updated_at": now},
+            {"id": 12, "name": "C", "updated_at": now},
+        ]
+        for row in cached:
+            _seed_rom_row(plugin, row["id"], app_id=1000 + row["id"], platform_slug="n64", name=row["name"])
+        with plugin._uow:
+            plugin._uow.platform_sync_state.save(
+                PlatformSyncState(
+                    platform_slug="n64",
+                    completed_at=now,
+                    rom_count=3,
+                    snapshot_json=json.dumps(cached),
+                    snapshot_since=now,
+                )
+            )
+        fake_romm_api.list_platform_rom_ids = lambda platform_id: {"rom_id_index": [10, 12, 13], "total": 3}
+        fake_romm_api.list_roms_updated_after = lambda *args: {
+            "items": [{"id": 12, "name": "C changed", "updated_at": now}],
+            "total": 1,
+        }
+        fake_romm_api.list_roms_by_ids = lambda ids: {"items": [{"id": 13, "name": "D", "updated_at": now}]}
+        unit = WorkUnit(type="platform", id=1, name="N64", slug="n64", rom_count=3)
+        rows, skipped = await plugin._sync_service._fetcher.fetch_platform_unit(unit)
+        assert not skipped
+        assert [(row["id"], row["name"]) for row in rows] == [(10, "A"), (12, "C changed"), (13, "D")]
+
     """Per-unit platform ROM fetch with incremental-skip path."""
 
     @pytest.mark.asyncio

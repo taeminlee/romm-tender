@@ -781,7 +781,7 @@ class TestDeviceSyncDisabled:
         empty = {"operations": [], "total_upload": 0, "total_download": 0, "total_conflict": 0, "total_no_op": 0}
         calls = {"n": 0}
 
-        def negotiate(device_id, saves):
+        def negotiate(device_id, saves, *, rom_ids=None):
             calls["n"] += 1
             if calls["n"] == 1:
                 # Bulk pre-negotiate degrades (no session_id) → per-ROM sessions.

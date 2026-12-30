@@ -937,6 +937,7 @@ class MatrixExecutor:
         autocleanup_limit: int | None = None,
         save_answer: SaveAnswer | None = None,
         upload_only: bool = False,
+        prefetched_saves: list[dict[str, Any]] | None = None,
     ) -> tuple[int, int, list[str], list[dict[str, Any]]]:
         """Sync saves for a single ROM, mutating *save_state* in memory.
 
@@ -985,8 +986,26 @@ class MatrixExecutor:
         saves_dir = info["saves_dir"]
 
         t0 = self._clock.time()
+        cached_outcomes = None
         try:
-            server_saves = self._retry.with_retry(lambda: self._romm_api.list_saves(rom_id, device_id=device_id))
+            server_saves = prefetched_saves
+            if server_saves is not None:
+                outcomes = list(
+                    self.iter_matrix_outcomes(
+                        filter_saves_to_slot(server_saves, save_state.active_slot),
+                        save_state=save_state,
+                        device_id=device_id,
+                        info=info,
+                        save_names=save_names,
+                        saves_dir=answer_dir,
+                    )
+                )
+                if any(not isinstance(outcome.action, Skip) for outcome in outcomes):
+                    server_saves = None
+                else:
+                    cached_outcomes = outcomes
+            if server_saves is None:
+                server_saves = self._retry.with_retry(lambda: self._romm_api.list_saves(rom_id, device_id=device_id))
         except Exception as e:
             self._logger.error(f"do_sync_rom_saves({rom_id}): failed to list saves: {e}")
             _code, _msg = classify_error(e)
@@ -1021,15 +1040,19 @@ class MatrixExecutor:
         downloaded = 0
 
         pending_migration = self._rom_info.is_save_sort_changed()
-        for outcome in self.iter_matrix_outcomes(
-            server_in_slot,
-            save_state=save_state,
-            device_id=device_id,
-            info=info,
-            save_names=save_names,
-            # The ANSWER's directory, which is None wherever the answer refuses,
-            # so the pairing that makes a refusal probe nothing survives here too.
-            saves_dir=answer_dir,
+        for outcome in (
+            cached_outcomes
+            if cached_outcomes is not None
+            else self.iter_matrix_outcomes(
+                server_in_slot,
+                save_state=save_state,
+                device_id=device_id,
+                info=info,
+                save_names=save_names,
+                # The ANSWER's directory, which is None wherever the answer refuses,
+                # so the pairing that makes a refusal probe nothing survives here too.
+                saves_dir=answer_dir,
+            )
         ):
             origin = "local" if outcome.local_path is not None else "server-only"
             self._log_debug(

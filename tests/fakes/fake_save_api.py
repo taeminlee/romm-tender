@@ -389,7 +389,9 @@ class FakeSaveApi:
         self._negotiate_operations = list(operations)
         self._negotiate_session_id = session_id
 
-    def negotiate_sync(self, device_id: str, saves: list[ClientSaveState]) -> SyncNegotiateResponse:
+    def negotiate_sync(
+        self, device_id: str, saves: list[ClientSaveState], *, rom_ids: list[int] | None = None
+    ) -> SyncNegotiateResponse:
         self.call_log.append(("negotiate_sync", (device_id, saves), {}))
         self._check_fail()
         if self.negotiate_sync_disabled:

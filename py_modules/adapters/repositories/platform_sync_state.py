@@ -17,7 +17,7 @@ from domain.platform_sync_state import PlatformSyncState
 if TYPE_CHECKING:
     import sqlite3
 
-_COLUMNS = "platform_slug, completed_at, rom_count, fetch_id"
+_COLUMNS = "platform_slug, completed_at, rom_count, fetch_id, snapshot_json, snapshot_since"
 
 
 def _row_to_state(row: sqlite3.Row) -> PlatformSyncState:
@@ -26,6 +26,8 @@ def _row_to_state(row: sqlite3.Row) -> PlatformSyncState:
         completed_at=row["completed_at"],
         rom_count=row["rom_count"],
         fetch_id=row["fetch_id"],
+        snapshot_json=row["snapshot_json"],
+        snapshot_since=row["snapshot_since"],
     )
 
 
@@ -41,8 +43,15 @@ class SqlitePlatformSyncStateRepository(BaseRepository):
 
     def save(self, state: PlatformSyncState) -> None:
         self._conn.execute(
-            f"INSERT OR REPLACE INTO platform_sync_state ({_COLUMNS}) VALUES (?, ?, ?, ?)",
-            (state.platform_slug, state.completed_at, state.rom_count, state.fetch_id),
+            f"INSERT OR REPLACE INTO platform_sync_state ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                state.platform_slug,
+                state.completed_at,
+                state.rom_count,
+                state.fetch_id,
+                state.snapshot_json,
+                state.snapshot_since,
+            ),
         )
 
     def delete(self, platform_slug: str) -> None:

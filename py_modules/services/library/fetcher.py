@@ -12,7 +12,10 @@ elsewhere (per applied unit) so a fetch never mutates the cache.
 
 from __future__ import annotations
 
+import asyncio
+import json
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from domain.collection_owner import is_own_collection
@@ -27,7 +30,6 @@ from lib.list_result import ErrorCode
 from lib.romm_paging import LIST_PAGE_SIZE
 
 if TYPE_CHECKING:
-    import asyncio
     import logging
     from collections.abc import Awaitable, Callable
 
@@ -994,6 +996,87 @@ class LibraryFetcher:
             sub_stage="fetch",
         )
 
+    def supports_platform_delta(self) -> bool:
+        return hasattr(self._romm_api, "list_platform_rom_ids")
+
+    async def _fetch_platform_delta(self, unit: WorkUnit) -> tuple[list[dict[str, Any]], bool] | None:
+        with self._uow_factory() as uow:
+            stamp = uow.platform_sync_state.get(unit.slug)
+        if not stamp or not stamp.snapshot_json or not stamp.snapshot_since:
+            return None
+        baseline = self._read_incremental_baseline(unit.slug)
+        if baseline.needs_backfill or baseline.fetched_count != stamp.rom_count or not baseline.reconstructed_roms:
+            return None
+        try:
+            cached = {row["id"]: row for row in json.loads(stamp.snapshot_json)}
+            if len(cached) != stamp.rom_count:
+                return None
+            if datetime.now(UTC) - datetime.fromisoformat(stamp.completed_at).astimezone(
+                UTC
+            ) > timedelta(days=7):
+                return None
+            index, page = await asyncio.gather(
+                self._loop.run_in_executor(None, self._romm_api.list_platform_rom_ids, int(unit.id)),
+                self._loop.run_in_executor(
+                    None, self._romm_api.list_roms_updated_after, int(unit.id), stamp.snapshot_since, LIST_PAGE_SIZE, 0
+                ),
+            )
+            ids = index["rom_id_index"]
+            if len(ids) != len(set(ids)) or len(ids) != index["total"] or len(ids) != unit.rom_count:
+                return None
+            changed = list(page["items"])
+            total = page["total"]
+            while len(changed) < total:
+                self._check_cancelling()
+                page = await self._loop.run_in_executor(
+                    None,
+                    self._romm_api.list_roms_updated_after,
+                    int(unit.id),
+                    stamp.snapshot_since,
+                    LIST_PAGE_SIZE,
+                    len(changed),
+                )
+                if not page["items"]:
+                    return None
+                changed.extend(page["items"])
+            if len(changed) != total or len({row["id"] for row in changed}) != total:
+                return None
+            live_ids = set(ids)
+            if any(row["id"] not in live_ids for row in changed):
+                return None
+            changed_ids = {row["id"] for row in changed}
+            missing = list(live_ids - cached.keys() - changed_ids)
+            for start in range(0, len(missing), LIST_PAGE_SIZE):
+                self._check_cancelling()
+                batch = missing[start : start + LIST_PAGE_SIZE]
+                response = await self._loop.run_in_executor(None, self._romm_api.list_roms_by_ids, batch)
+                if {row["id"] for row in response["items"]} != set(batch):
+                    return None
+                changed.extend(response["items"])
+            if live_ids == cached.keys() and all(
+                all(
+                    cached[row["id"]].get(key) == value
+                    for key, value in row.items()
+                    if key
+                    not in {"files", "platform_name", "platform_slug", "platform_display_name", "sibling_group_key"}
+                )
+                for row in changed
+            ):
+                return self._decorate_reconstructed(
+                    baseline.reconstructed_roms, unit.name, unit.slug, int(unit.id)
+                ), True
+            for row in changed:
+                row.pop("files", None)
+                cached[row["id"]] = row
+            merged = [cached[rom_id] for rom_id in ids]
+            self._logger.info(f"Platform delta {unit.name}: {len(changed)} fetched / {len(merged)} ROMs")
+            return self._decorate_reconstructed(merged, unit.name, unit.slug, int(unit.id)), False
+        except SyncCancelled:
+            raise
+        except Exception as exc:
+            self._logger.info(f"Platform delta unavailable for {unit.name}: {exc}")
+            return None
+
     async def fetch_platform_unit(
         self, unit: WorkUnit, *, progress_step: int = 0, progress_total_steps: int = 0
     ) -> tuple[list[dict[str, Any]], bool]:
@@ -1019,9 +1102,18 @@ class LibraryFetcher:
         if unit.type != "platform":
             raise ValueError(f"fetch_platform_unit called with non-platform unit type={unit.type}")
 
-        skip_roms = await self._try_unit_incremental_skip(unit)
-        if skip_roms is not None:
-            return skip_roms, True
+        fetch_since = (datetime.now(UTC) - timedelta(seconds=5)).isoformat()
+        self._sync_state.platform_fetch_since.pop(unit.slug, None)
+        if self.supports_platform_delta():
+            delta = await self._fetch_platform_delta(unit)
+            if delta is not None:
+                if not delta[1]:
+                    self._sync_state.platform_fetch_since[unit.slug] = fetch_since
+                return delta
+        else:
+            skip_roms = await self._try_unit_incremental_skip(unit)
+            if skip_roms is not None:
+                return skip_roms, True
 
         platform_id = int(unit.id)
         platform_name = unit.name
@@ -1079,6 +1171,7 @@ class LibraryFetcher:
                 break
             offset += limit
 
+        self._sync_state.platform_fetch_since[unit.slug] = fetch_since
         return unit_roms, False
 
     def _read_collection_stamp(self, collection_id: str, collection_kind: str) -> CollectionSyncState | None:
@@ -1278,6 +1371,35 @@ class LibraryFetcher:
         """
         if unit.type != "collection":
             raise ValueError(f"fetch_collection_unit called with non-collection unit type={unit.type}")
+
+        if hasattr(self._romm_api, "list_collection_rom_ids"):
+            try:
+                kind = str(unit.collection_kind)
+                index = await self._loop.run_in_executor(
+                    None, self._romm_api.list_collection_rom_ids, str(unit.id), kind
+                )
+                ids = index["rom_id_index"]
+                if len(ids) == len(set(ids)) == index["total"] == unit.rom_count:
+                    missing = [rom_id for rom_id in ids if rom_id not in synced_rom_ids]
+                    rows = []
+                    for start in range(0, len(missing), LIST_PAGE_SIZE):
+                        self._check_cancelling()
+                        batch = missing[start : start + LIST_PAGE_SIZE]
+                        page = await self._loop.run_in_executor(None, self._romm_api.list_roms_by_ids, batch)
+                        if {row["id"] for row in page["items"]} != set(batch):
+                            raise ValueError("Incomplete collection ROM batch")
+                        rows.extend(page["items"])
+                    for row in rows:
+                        row["platform_name"] = row.get("platform_name", row.get("platform_display_name", "Unknown"))
+                        row["platform_slug"] = row.get("platform_slug", row.get("platform_fs_slug", ""))
+                        row.pop("files", None)
+                    stamp = self._read_collection_stamp(str(unit.id), kind)
+                    synced_rom_ids.update(ids)
+                    return rows, ids, not rows and stamp is not None and set(stamp.member_rom_ids) == set(ids)
+            except SyncCancelled:
+                raise
+            except Exception as exc:
+                self._logger.info(f"Collection index unavailable for {unit.name}: {exc}")
 
         skip_member_ids = await self._try_collection_incremental_skip(unit)
         if skip_member_ids is not None:

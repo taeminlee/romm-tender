@@ -117,6 +117,7 @@ class LibrarySyncStateBox:
     per-unit pipeline.
     """
 
+    platform_fetch_since: dict[str, str] = field(default_factory=dict)
     sync_state: SyncState = SyncState.IDLE
     current_sync_id: str | None = None
     # What the run in flight is doing, claimed with the slot and cleared with it.

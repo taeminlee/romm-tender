@@ -51,7 +51,9 @@ _MAX_PLAY_SESSION_PAGES = 50
 # every ``/api/roms`` list request unless disabled. The plugin reads only
 # ``items`` / ``total`` from the list endpoints, so both are turned off to skip
 # that server-side work. Appended to every list-endpoint query string.
-_LIST_AGGREGATIONS_DISABLED = "&with_char_index=false&with_filter_values=false&with_rom_id_index=false&with_provider_metadata=false"
+_LIST_AGGREGATIONS_DISABLED = (
+    "&with_char_index=false&with_filter_values=false&with_rom_id_index=false&with_provider_metadata=false"
+)
 
 # Public pairing-code exchange endpoint (unauthenticated — the code is the credential).
 _PAIRING_CODE_ENDPOINT = "/api/client-tokens/exchange"
@@ -136,6 +138,26 @@ class RommApiAdapter:
     def list_roms(self, platform_id: int, limit: int = LIST_PAGE_SIZE, offset: int = 0) -> dict[str, Any]:
         return self._client.request(
             f"/api/roms?platform_ids={platform_id}&limit={limit}&offset={offset}{_LIST_AGGREGATIONS_DISABLED}&with_total=false"
+        )
+
+    def list_platform_rom_ids(self, platform_id: int) -> dict[str, Any]:
+        return self._client.request(
+            f"/api/roms?platform_ids={platform_id}&limit=1&with_rom_id_index=true"
+            "&with_char_index=false&with_filter_values=false&with_provider_metadata=false&with_total=false"
+        )
+
+    def list_collection_rom_ids(self, collection_id: str, kind: str) -> dict[str, Any]:
+        key = {"virtual": "virtual_collection_id", "smart": "smart_collection_id"}.get(kind, "collection_id")
+        query = urllib.parse.urlencode({key: collection_id})
+        return self._client.request(
+            f"/api/roms?{query}&limit=1&with_rom_id_index=true"
+            "&with_char_index=false&with_filter_values=false&with_provider_metadata=false&with_total=false"
+        )
+
+    def list_roms_by_ids(self, rom_ids: list[int]) -> dict[str, Any]:
+        query = urllib.parse.urlencode({"rom_ids": rom_ids}, doseq=True)
+        return self._client.request(
+            f"/api/roms?{query}&limit={len(rom_ids)}{_LIST_AGGREGATIONS_DISABLED}&with_total=false"
         )
 
     def list_roms_updated_after(
@@ -269,6 +291,15 @@ class RommApiAdapter:
         result = self._client.request(query)
         return result if isinstance(result, list) else []
 
+    def list_saves_for_roms(self, rom_ids: list[int], *, device_id: str | None = None) -> list[dict[str, Any]]:
+        query = urllib.parse.urlencode({"rom_ids": rom_ids}, doseq=True)
+        if device_id is not None:
+            query += "&" + urllib.parse.urlencode({"device_id": device_id})
+        result = self._client.request(f"/api/saves?{query}")
+        if not isinstance(result, list) or any(row.get("rom_id") not in rom_ids for row in result):
+            raise ValueError("Invalid scoped save listing")
+        return result
+
     def upload_save(
         self,
         rom_id: int,
@@ -332,7 +363,9 @@ class RommApiAdapter:
 
     # ── Sync sessions (4.9 negotiate) ─────────────────────────────────
 
-    def negotiate_sync(self, device_id: str, saves: list[ClientSaveState]) -> SyncNegotiateResponse:
+    def negotiate_sync(
+        self, device_id: str, saves: list[ClientSaveState], *, rom_ids: list[int] | None = None
+    ) -> SyncNegotiateResponse:
         """Open a sync session: POST this device's inventory, get the planned ops.
 
         The server compares *saves* (per ``(rom_id, slot)``) against its own
@@ -346,7 +379,10 @@ class RommApiAdapter:
         visible policy reason (#1489); every other error propagates unchanged.
         """
         try:
-            return self._client.post_json("/api/sync/negotiate", {"device_id": device_id, "saves": saves})
+            return self._client.post_json(
+                "/api/sync/negotiate",
+                {"device_id": device_id, "saves": saves, **({"rom_ids": rom_ids} if rom_ids is not None else {})},
+            )
         except RommApiError as e:
             if getattr(e, "detail", None) == _SYNC_DISABLED_DETAIL:
                 raise RommSyncDisabledError(_SYNC_DISABLED_DETAIL, url=e.url, method=e.method) from e

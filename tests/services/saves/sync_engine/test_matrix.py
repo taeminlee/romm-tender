@@ -1780,12 +1780,17 @@ class TestSyncRomSavesDispatch:
             },
         )
 
-        uploaded, downloaded, errors, conflicts = _do_sync(svc, 42)
+        engine = svc._sync_engine
+        state, device_id = engine._read_sync_inputs(42)
+        uploaded, downloaded, errors, conflicts = engine.do_sync_rom_saves(
+            42, state, device_id, engine.resolve_core(42), prefetched_saves=[ss]
+        )
 
         assert uploaded == 0
         assert downloaded == 0
         assert errors == []
         assert conflicts == []
+        assert not any(c[0] == "list_saves" for c in fake.call_log)
         # No upload/download initiated.
         assert not any(c[0] in ("upload_save", "download_save_content") for c in fake.call_log)
 
@@ -1796,7 +1801,13 @@ class TestSyncRomSavesDispatch:
         _install_rom(svc, tmp_path)
         _create_save(tmp_path, content=b"new local")
 
-        uploaded, downloaded, errors, conflicts = _do_sync(svc, 42)
+        engine = svc._sync_engine
+        state, device_id = engine._read_sync_inputs(42)
+        uploaded, downloaded, errors, conflicts = engine.do_sync_rom_saves(
+            42, state, device_id, engine.resolve_core(42), prefetched_saves=[]
+        )
+        engine._write_save_state(42, state)
+        assert any(c[0] == "list_saves" for c in fake.call_log)
 
         assert uploaded == 1
         assert downloaded == 0

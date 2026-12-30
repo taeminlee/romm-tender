@@ -32,7 +32,8 @@ full.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from domain.collection_sync_state import CollectionSyncState
@@ -277,6 +278,14 @@ class ChunkDispatcher:
                 return applied_count
 
             platform_stamp = self._build_final_platform_stamp(unit, chunk_index, chunk_count, fetch_id)
+            if platform_stamp and len(unit_roms) == unit.rom_count and all(row.get("updated_at") for row in unit_roms):
+                since = box.platform_fetch_since.get(unit.slug)
+                if since:
+                    platform_stamp = replace(
+                        platform_stamp,
+                        snapshot_json=json.dumps(unit_roms, ensure_ascii=False, separators=(",", ":")),
+                        snapshot_since=since,
+                    )
             collection_stamp = self._build_final_collection_stamp(unit, chunk_index, chunk_count, collection_member_ids)
 
             # Per-chunk commit: the reporter upserts every fetched ROM of this
