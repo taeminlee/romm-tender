@@ -123,7 +123,6 @@ class Plugin:
         fork_eden.configure(decky.DECKY_USER_HOME)
         import fork_ra_host
 
-        await asyncio.to_thread(fork_ra_host.start_cached_proxy, decky.DECKY_USER_HOME)
         self.loop = asyncio.get_running_loop()
 
         # ── 1. Wire adapters ────────────────────────────────────────────────
@@ -137,6 +136,10 @@ class Plugin:
             logger=decky.logger,
         )
         self.settings = result.stores.settings
+        import fork_ra_offline
+
+        fork_ra_offline.configure_http(result.adapters.http_adapter, decky.logger)
+        await asyncio.to_thread(fork_ra_host.start_cached_proxy, decky.DECKY_USER_HOME)
         import fork_pc98_offline
         import fork_ra_list
 

@@ -13,12 +13,16 @@ import json
 import os
 import re
 import sqlite3
+import ssl
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+from lib.certifi_bundle import ca_bundle
+from lib.url_host import same_origin
 
 PORT = 55358
 LOCAL_HOST = f"http://127.0.0.1:{PORT}"
@@ -27,6 +31,14 @@ MEDIA = re.compile(r"^/(?:Badge|Images|UserPic)/[A-Za-z0-9_.-]+\.png$")
 MAX_RESPONSE = 16 << 20
 _server = None
 _bridge = None
+_http_adapter = None
+_logger = None
+
+
+def configure_http(adapter, logger):
+    """Use the already-working RomM TLS configuration on the configured origin."""
+    global _http_adapter, _logger
+    _http_adapter, _logger = adapter, logger
 
 
 def key_for(fields):
@@ -87,7 +99,17 @@ class Bridge:
     def request(self, path, fields=None, user_agent="Tender/OfflineRA"):
         data = urllib.parse.urlencode(fields).encode() if fields is not None else None
         req = urllib.request.Request(self.upstream + path, data=data, headers={"User-Agent": user_agent})
-        with urllib.request.urlopen(req, timeout=3) as response:
+        adapter = _http_adapter
+        if adapter is not None and same_origin(self.upstream, getattr(adapter, "_settings", {}).get("romm_url")):
+            adapter._apply_origin_headers(req)
+            req.remove_header("User-agent")
+            req.add_header("User-Agent", user_agent)
+            context = adapter.ssl_context()
+        else:
+            context = ssl.create_default_context(cafile=ca_bundle())
+        # Official token validation can take longer than a local RomM heartbeat.
+        timeout = 12 if fields and fields.get("r") == "login2" else 8
+        with urllib.request.urlopen(req, timeout=timeout, context=context) as response:
             raw = response.read(MAX_RESPONSE + 1)
         if len(raw) > MAX_RESPONSE:
             raise ValueError("RA response too large")
@@ -310,10 +332,16 @@ class Bridge:
                         return json.loads(error.read(MAX_RESPONSE))
                     except ValueError:
                         return failure(f"RA HTTP {error.code}")
+                if _logger:
+                    _logger.warning("RomM RA upstream HTTP %s; using offline cache", error.code)
                 self.down_until = time.monotonic() + 5
-            except (OSError, ValueError, urllib.error.URLError):
+            except (OSError, ValueError, urllib.error.URLError) as error:
+                if _logger:
+                    reason = getattr(error, "reason", error)
+                    _logger.warning("RomM RA upstream unavailable (%s): %s", type(reason).__name__, str(reason)[:180])
                 self.down_until = time.monotonic() + 5
             else:
+                self.down_until = 0.0
                 if reply.get("Success"):
                     with self.lock, self.connect() as db:
                         self.remember(db, fields, reply)

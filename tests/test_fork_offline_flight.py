@@ -55,3 +55,42 @@ def test_offline_ra_cache_unlock_and_local_only_retry(tmp_path):
     assert called == [("/offline-award", award)]
     with bridge.connect() as db:
         assert db.execute("SELECT sent FROM awards").fetchone()[0] == 1
+
+
+def test_ra_proxy_uses_romm_tls_and_longer_login_timeout(tmp_path, monkeypatch):
+    import fork_ra_offline
+
+    class Adapter:
+        _settings = {"romm_url": "https://example.invalid"}
+
+        def _apply_origin_headers(self, request):
+            request.add_header("X-Test-Proxy", "enabled")
+
+        def ssl_context(self):
+            return "configured-context"
+
+    class Reply:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, limit):
+            return b'{"Success":true}'
+
+    calls = []
+
+    def open_request(request, *, timeout, context):
+        calls.append((request, timeout, context))
+        return Reply()
+
+    monkeypatch.setattr(fork_ra_offline, "_http_adapter", Adapter())
+    monkeypatch.setattr(fork_ra_offline.urllib.request, "urlopen", open_request)
+    bridge = Bridge(tmp_path, "https://example.invalid/hb/ra")
+    result = bridge.request("/dorequest.php", {"r": "login2"}, "RetroArch/test")
+    assert json.loads(result)["Success"]
+    request, timeout, context = calls[0]
+    assert timeout == 12 and context == "configured-context"
+    assert request.get_header("X-test-proxy") == "enabled"
+    assert request.get_header("User-agent") == "RetroArch/test"

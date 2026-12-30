@@ -764,6 +764,9 @@ _DEDUP_GROUP = [
 
 
 class TestDedupReturnedNonHeadPredicate:
+    def test_promoted_prior_version_is_new_head(self):
+        assert not _dedup_returned_non_head({"id": 100, "updated_at": "2099-01-01T00:00:00Z"}, _DEDUP_GROUP)
+
     """`_dedup_returned_non_head` — pure id-based detection of an ``add_save``
     POST that deduped to a pre-existing NON-head save (#1482)."""
 
@@ -1753,6 +1756,92 @@ class TestAutocleanupLimitThreading:
 
 
 class TestSyncRomSavesDispatch:
+    @pytest.mark.parametrize("padded", [True, False])
+    def test_mgba_shrink_only_recovers_verified_erased_padding(self, tmp_path, padded):
+        svc, fake = make_service(tmp_path)
+        _enable_sync_with_device(svc)
+        _install_rom(svc, tmp_path)
+        old = b"\x01" * 32768 + (b"\xff" if padded else b"\x02") * (131072 - 32768)
+        local = b"\x03" * 32768
+        save_path = _create_save(tmp_path, content=local)
+        digest = hashlib.md5(old).hexdigest()
+        ss = _server_save_with_syncs(
+            slot="autosave",
+            file_size_bytes=len(old),
+            device_syncs=[{"device_id": "device-1", "is_current": True}],
+        )
+        ss["content_hash"] = digest
+        fake.saves[100] = ss
+        fake.set_server_save_content(100, old)
+        fake.stage_device_sync(100, "device-1", ss["updated_at"])
+        _seed_save_state_dict(
+            svc,
+            42,
+            {
+                "active_slot": "autosave",
+                "slot_confirmed": True,
+                "emulator": "retroarch-mgba",
+                "files": {
+                    "pokemon.srm": {
+                        "tracked_save_id": 100,
+                        "last_sync_hash": digest,
+                        "last_sync_server_hash": digest,
+                        "last_sync_local_size": len(old),
+                        "last_sync_server_size": len(old),
+                    }
+                },
+            },
+        )
+        uploaded, downloaded, errors, conflicts = _do_sync(svc, 42)
+        assert not errors and not downloaded
+        assert uploaded == int(padded)
+        assert bool(conflicts) != padded
+        assert save_path.read_bytes() == local
+
+    def test_mgba_live_upload_normalizes_only_verified_padding(self, tmp_path):
+        svc, fake = make_service(tmp_path)
+        _enable_sync_with_device(svc)
+        _install_rom(svc, tmp_path)
+        old = b"\x01" * 32768
+        current = b"\x03" * 32768
+        padded = current + b"\xff" * (131072 - 32768)
+        file = _create_save(tmp_path, content=padded)
+        digest = hashlib.md5(old).hexdigest()
+        ss = _server_save_with_syncs(
+            slot="autosave", file_size_bytes=32768, device_syncs=[{"device_id": "device-1", "is_current": True}]
+        )
+        ss["content_hash"] = digest
+        fake.saves[100] = ss
+        fake.set_server_save_content(100, old)
+        fake.stage_device_sync(100, "device-1", ss["updated_at"])
+        _seed_save_state_dict(
+            svc,
+            42,
+            {
+                "active_slot": "autosave",
+                "slot_confirmed": True,
+                "emulator": "retroarch-mgba",
+                "files": {
+                    "pokemon.srm": {
+                        "tracked_save_id": 100,
+                        "last_sync_hash": digest,
+                        "last_sync_server_hash": digest,
+                        "last_sync_local_size": 32768,
+                        "last_sync_server_size": 32768,
+                    }
+                },
+            },
+        )
+        engine = svc._sync_engine
+        state, device_id = engine._read_sync_inputs(42)
+        uploaded, downloaded, errors, conflicts = engine.do_sync_rom_saves(
+            42, state, device_id, engine.resolve_core(42), upload_only=True
+        )
+        assert (uploaded, downloaded, errors, conflicts) == (1, 0, [], [])
+        assert file.read_bytes() == padded
+        assert state.files["pokemon.srm"].last_sync_local_size == 32768
+        assert state.files["pokemon.srm"].last_sync_hash == hashlib.md5(current).hexdigest()
+
     def test_sync_rom_saves_skip_when_synced(self, tmp_path):
         """is_current=true + matching hash + tracked → Skip, no I/O."""
         svc, fake = make_service(tmp_path)

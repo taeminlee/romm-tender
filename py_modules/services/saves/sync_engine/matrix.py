@@ -21,6 +21,8 @@ from datetime import UTC, datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
+import fork_mgba_sram
+
 from domain.emulator_tag import build_emulator_tag
 from domain.iso_time import parse_iso_to_epoch
 from domain.rom_save_sync_state import FileSyncState, RomSaveSyncState
@@ -85,6 +87,7 @@ class MatrixOutcome:
     local_size: int | None
     file_state: FileSyncState
     server_candidates: list[dict[str, Any]]
+    normalized_size: int | None = None
 
 
 @dataclass(frozen=True)
@@ -169,6 +172,7 @@ class MatrixExecutor:
         self._retry = retry
         self._resolve_upload_conflict = resolve_upload_conflict
         self._compute_sync_action = compute_sync_action
+        self._mgba_padding_proofs: set[tuple[int, str, int]] = set()
         self._logger = logger
         self._clock = clock
         self._save_file_store = save_file_store
@@ -586,6 +590,7 @@ class MatrixExecutor:
         server_candidates: list[dict[str, Any]],
         options: SyncRunOptions,
         sink: DispatchSink,
+        normalized_size: int | None = None,
     ) -> TransferDirection | None:
         """Execute an ``Upload`` action by POSTing a new save, with a 409 backstop.
 
@@ -618,7 +623,7 @@ class MatrixExecutor:
             # (#1482) and route it through the same 409 backstop below.
             workspace = (
                 tempfile.TemporaryDirectory(prefix="tender-live-save-")
-                if options.upload_only
+                if options.upload_only or normalized_size is not None
                 else contextlib.nullcontext()
             )
             with workspace as directory:
@@ -629,8 +634,16 @@ class MatrixExecutor:
                     shutil.copy2(local_path, upload_path)
                     after = os.stat(local_path)
                     if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+                        sink.errors.append(f"{filename}: save changed during snapshot")
                         return None
+                    if normalized_size is not None:
+                        if fork_mgba_sram.erased_prefix_hash(upload_path, normalized_size) != local_hash:
+                            sink.errors.append(f"{filename}: padded SRAM changed during snapshot")
+                            return None
+                        with open(upload_path, "r+b") as stream:
+                            stream.truncate(normalized_size)
                     if self._save_file_store.content_hash(upload_path) != local_hash:
+                        sink.errors.append(f"{filename}: save changed during snapshot")
                         return None
                 self.do_upload_save(
                     ctx.rom_id,
@@ -727,6 +740,7 @@ class MatrixExecutor:
         server_candidates: list[dict[str, Any]],
         options: SyncRunOptions,
         sink: DispatchSink,
+        normalized_size: int | None = None,
     ) -> TransferDirection | None:
         """Execute one ``SyncAction`` outcome and report the transfer direction.
 
@@ -762,6 +776,7 @@ class MatrixExecutor:
                     server_candidates=server_candidates,
                     options=options,
                     sink=sink,
+                    normalized_size=normalized_size,
                 )
             if isinstance(action, Download):
                 if options.upload_only:
@@ -809,6 +824,39 @@ class MatrixExecutor:
         """
         save_state.update_baseline_hash(filename, local_hash)
 
+    def _mgba_shrink_is_padding(self, server_save, file_state, local_size, device_id):
+        """Verify the old larger head actually has an erased tail before relaxing the size guard."""
+        if local_size not in fork_mgba_sram.SAVE_SIZES or local_size >= 131072:
+            return False
+        if file_state.last_sync_local_size != 131072 or not device_id:
+            return False
+        digest = server_save.get("content_hash")
+        if not digest or digest != (file_state.last_sync_server_hash or file_state.last_sync_hash):
+            return False
+        if server_save.get("file_size_bytes") != 131072 or not any(
+            sync.get("device_id") == device_id and sync.get("is_current")
+            for sync in server_save.get("device_syncs") or []
+        ):
+            return False
+        key = (int(server_save["id"]), digest, local_size)
+        if key in self._mgba_padding_proofs:
+            return True
+        try:
+            with tempfile.TemporaryDirectory(prefix="tender-mgba-padding-") as folder:
+                path = os.path.join(folder, "head.srm")
+                self._romm_api.download_save(key[0], path)
+                if self._save_file_store.content_hash(path) != digest:
+                    return False
+                if fork_mgba_sram.erased_prefix_hash(path, local_size) is None:
+                    return False
+        except Exception as error:
+            self._logger.info(f"mGBA padding verification unavailable: {error}")
+            return False
+        if len(self._mgba_padding_proofs) >= 64:
+            self._mgba_padding_proofs.clear()
+        self._mgba_padding_proofs.add(key)
+        return True
+
     def iter_matrix_outcomes(
         self,
         server_in_slot: list[dict[str, Any]],
@@ -833,6 +881,7 @@ class MatrixExecutor:
         Consumers drive their own side effects from the yielded outcomes.
         """
         rom_name = info["rom_name"]
+        system = info.get("system", "")
 
         files_state: dict[str, FileSyncState] = save_state.files if save_state else {}
         device_id_str = device_id or ""
@@ -862,13 +911,41 @@ class MatrixExecutor:
             # extension's newer server record would win max(updated_at) and the
             # file would be evaluated/dispatched against the wrong save.
             group = [ss for ss in server_in_slot if local_save_target(ss, rom_name, known_names=save_names) == filename]
+            local_input = self._build_local_input(local_path, filename)
+            bookkeeping = _file_state_to_dict(file_state)
+            normalized_size = None
+            mgba = save_state is not None and fork_mgba_sram.applies(
+                system, save_state.emulator, save_state.last_synced_core, filename
+            )
+            if mgba and file_state.last_sync_server_size and local_size == 131072:
+                prefix_hash = fork_mgba_sram.erased_prefix_hash(local_path, file_state.last_sync_server_size)
+                if prefix_hash is not None:
+                    normalized_size = file_state.last_sync_server_size
+                    local_hash = prefix_hash
+                    local_input["size"] = normalized_size
             action = self._compute_sync_action(
-                local_file=self._build_local_input(local_path, filename),
+                local_file=local_input,
                 server_saves_in_slot=group,
-                files_state=_file_state_to_dict(file_state),
+                files_state=bookkeeping,
                 device_id=device_id_str,
                 local_hash=local_hash,
             )
+            if (
+                mgba
+                and isinstance(action, Conflict)
+                and self._mgba_shrink_is_padding(action.server_save, file_state, local_size, device_id_str)
+            ):
+                # Keep the usual hash/foreign-device checks. Only the shrink
+                # guard is relaxed, after verifying the exact tracked head.
+                self._logger.info(f"mGBA SRAM resize verified: {filename} 131072 -> {local_size} bytes")
+                bookkeeping["last_sync_local_size"] = local_size
+                action = self._compute_sync_action(
+                    local_file=local_input,
+                    server_saves_in_slot=group,
+                    files_state=bookkeeping,
+                    device_id=device_id_str,
+                    local_hash=local_hash,
+                )
             yield MatrixOutcome(
                 filename=filename,
                 action=action,
@@ -878,6 +955,7 @@ class MatrixExecutor:
                 local_size=local_size,
                 file_state=file_state,
                 server_candidates=group,
+                normalized_size=normalized_size,
             )
 
         # Group server saves by canonical local target filename. Server-only
@@ -1072,6 +1150,7 @@ class MatrixExecutor:
                 last_sync_hash=outcome.file_state.last_sync_hash,
                 last_sync_server_hash=outcome.file_state.last_sync_server_hash,
                 server_candidates=outcome.server_candidates,
+                normalized_size=outcome.normalized_size,
                 options=options,
                 sink=sink,
             )
@@ -1114,7 +1193,13 @@ def _dedup_returned_non_head(response: dict[str, Any], planned_group: list[dict[
         return False
     head = max(planned_group, key=lambda s: parse_iso_to_epoch(s.get("updated_at")) or 0.0)
     group_ids = {s.get("id") for s in planned_group}
-    return response_id in group_ids and response_id != head.get("id")
+    if response_id not in group_ids or response_id == head.get("id"):
+        return False
+    returned_at = parse_iso_to_epoch(response.get("updated_at"))
+    head_at = parse_iso_to_epoch(head.get("updated_at"))
+    # RomM 5.5 promotes a matching prior version to the slot head. Its
+    # returned timestamp is strictly newer; older servers lack that proof.
+    return not (returned_at is not None and head_at is not None and returned_at > head_at)
 
 
 def _upload_response_proves_current(response: dict[str, Any], device_id: str) -> bool:

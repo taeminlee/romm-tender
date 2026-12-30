@@ -136,7 +136,8 @@ class SlotsService:
 
     async def get_save_slots(self, rom_id: int) -> dict[str, Any]:
         """List available save slots for a ROM."""
-        return await self._listing.get_save_slots(rom_id)
+        async with self._config.sync_engine.rom_lock(int(rom_id)):
+            return await self._listing.get_save_slots(rom_id)
 
     async def get_slot_saves(self, rom_id: int, slot: str) -> dict[str, Any]:
         """Fetch server save files for a specific slot."""
