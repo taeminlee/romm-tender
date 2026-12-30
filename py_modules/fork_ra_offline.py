@@ -6,6 +6,7 @@ endpoint, which rejects official hashes. Normal online requests use RomM RA.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import http.server
 import json
@@ -74,6 +75,9 @@ class Bridge:
                     hardcore INTEGER, stamp INTEGER, request TEXT, sent INTEGER DEFAULT 0,
                     PRIMARY KEY(account,game,achievement,hardcore));
                 CREATE TABLE IF NOT EXISTS media (path TEXT PRIMARY KEY, data BLOB);
+                CREATE TABLE IF NOT EXISTS pc98_sets (hash TEXT PRIMARY KEY, game INTEGER,
+                    user TEXT, bundle TEXT, registered INTEGER DEFAULT 0);
+
             """)
         os.chmod(self.db_path, 0o600)
 
@@ -203,7 +207,100 @@ class Bridge:
             }
         return failure("Offline: request unavailable")
 
+    def register_pc98(self, md5, bundle):
+        game = int(bundle["game_id"])
+        bundle = dict(bundle)
+        media = bundle.pop("media", None) or {}
+        with self.lock, self.connect() as db:
+            existing = db.execute("SELECT game FROM games WHERE hash=?", (md5,)).fetchone()
+            if existing and existing[0] != game:
+                return False
+            for name, encoded in media.items():
+                path = "/Images/" + name[1:] if name.startswith("ip") else "/Badge/" + name
+                if MEDIA.fullmatch(path):
+                    try:
+                        data = base64.b64decode(encoded, validate=True)
+                    except ValueError:
+                        continue
+                    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+                        db.execute("INSERT OR REPLACE INTO media VALUES (?,?)", (path, data))
+                        if name.startswith("ip"):
+                            db.execute(
+                                "INSERT OR REPLACE INTO media VALUES (?,?)",
+                                (f"/Images/pc98_{bundle['rom_id']}.png", data),
+                            )
+            db.execute(
+                "INSERT INTO pc98_sets(hash,game,user,bundle) VALUES(?,?,?,?) "
+                "ON CONFLICT(hash) DO UPDATE SET game=excluded.game,user=excluded.user,bundle=excluded.bundle",
+                (md5, game, bundle["user"], json.dumps(bundle)),
+            )
+            db.execute("INSERT OR REPLACE INTO games VALUES (?,?)", (md5, game))
+            sets = (bundle.get("achievementsets") or {}).get("Sets") or []
+            for entry in sets:
+                for a in entry.get("Achievements") or []:
+                    db.execute(
+                        "INSERT OR REPLACE INTO definitions VALUES (?,?,?)",
+                        (game, int(a["ID"]), int(a.get("Points") or 0)),
+                    )
+
+        return True
+
+    def pc98_request(self, db, fields):
+        kind = fields.get("r")
+        if kind == "login2":
+            return None
+        md5 = (fields.get("m") or fields.get("x") or "").lower()
+        game = self.game(db, fields)
+        # A disk hash changes whenever the player saves. The local registration
+        # is authoritative for this custom game, even before server re-linking.
+        row = db.execute("SELECT bundle FROM pc98_sets WHERE hash=?", (md5,)).fetchone() if md5 else None
+        if not row and game and not md5:
+            row = db.execute(
+                "SELECT bundle FROM pc98_sets WHERE game=? AND user=? ORDER BY rowid DESC LIMIT 1",
+                (game, fields.get("u", "").lower()),
+            ).fetchone()
+        if not row:
+            return None
+        bundle = json.loads(row[0])
+        game = int(bundle["game_id"])
+        if kind == "gameid":
+            return {"Success": True, "GameID": game}
+        if fields.get("u", "").lower() != str(bundle["user"]).lower():
+            return failure("PC-98 offline set belongs to another RA account")
+        if kind in {"patch", "achievementsets"}:
+            return bundle.get(kind) or failure("PC-98 set not cached")
+        login_key = key_for({"r": "login2", "u": fields.get("u", ""), "t": fields.get("t", "")})
+        if not db.execute("SELECT 1 FROM responses WHERE key=?", (login_key,)).fetchone():
+            return failure("PC-98 offline: sign in to RetroAchievements online first")
+        if kind == "startsession":
+            db.execute("INSERT OR REPLACE INTO sessions VALUES (?,?,?)", (account(fields), game, md5))
+            soft = {int(a["id"]): int(a.get("ts") or 0) for a in bundle.get("unlocks", [])}
+            hard = {int(a["id"]): int(a.get("ts") or 0) for a in bundle.get("unlocks", []) if a.get("hardcore")}
+            for aid in bundle.get("local_earned", []):
+                soft.setdefault(int(aid), int(time.time()))
+            reply = {
+                "Success": True,
+                "Unlocks": [{"ID": aid, "When": ts} for aid, ts in soft.items()],
+                "HardcoreUnlocks": [{"ID": aid, "When": ts} for aid, ts in hard.items()],
+                "ServerNow": int(time.time()),
+            }
+            return self.add_local_unlocks(db, {**fields, "g": str(game)}, reply)
+        if kind == "unlocks":
+            ids = {int(a["id"]) for a in bundle.get("unlocks", []) if fields.get("h") != "1" or a.get("hardcore")}
+            if fields.get("h") != "1":
+                ids.update(bundle.get("local_earned", []))
+            return self.add_local_unlocks(
+                db, {**fields, "g": str(game)}, {"Success": True, "UserUnlocks": sorted(ids), "GameID": game}
+            )
+        if kind in {"awardachievement", "ping"}:
+            return self.offline(db, {**fields, "g": str(game)})
+        return failure("PC-98 offline request unavailable")
+
     def handle(self, fields, user_agent="Tender/OfflineRA"):
+        with self.lock, self.connect() as db:
+            reply = self.pc98_request(db, fields)
+        if reply is not None:
+            return reply
         if time.monotonic() >= self.down_until:
             try:
                 reply = json.loads(self.request("/dorequest.php", fields, user_agent))
@@ -236,8 +333,15 @@ class Bridge:
             with self.lock, self.connect() as db:
                 rows = db.execute("SELECT rowid,request FROM awards WHERE sent=0 ORDER BY stamp LIMIT 100").fetchall()
             for row_id, payload in rows:
+                fields = json.loads(payload)
+                with self.lock, self.connect() as db:
+                    cached = db.execute(
+                        "SELECT registered FROM pc98_sets WHERE hash=?", (fields.get("m", "").lower(),)
+                    ).fetchone()
+                if cached is not None and not cached[0]:
+                    continue
                 try:
-                    reply = json.loads(self.request("/offline-award", json.loads(payload)))
+                    reply = json.loads(self.request("/offline-award", fields))
                 except (OSError, ValueError, urllib.error.URLError):
                     break
                 if reply.get("Success") or reply.get("LocalOnly"):
@@ -336,3 +440,27 @@ def stop():
         _server.shutdown()
         _server.server_close()
     _server = _bridge = None
+
+
+def register_pc98(md5: str, bundle: dict) -> bool:
+    if _bridge and bundle.get("patch") and bundle.get("achievementsets"):
+        return _bridge.register_pc98(md5, bundle)
+    return False
+
+
+def mark_pc98_registered(md5: str) -> None:
+    if _bridge:
+        with _bridge.lock, _bridge.connect() as db:
+            db.execute("UPDATE pc98_sets SET registered=1 WHERE hash=?", (md5,))
+
+
+def pc98_local_awards(game_id: int, user: str) -> list[dict]:
+    if not _bridge:
+        return []
+    with _bridge.lock, _bridge.connect() as db:
+        rows = db.execute("SELECT achievement,hardcore,stamp,request FROM awards WHERE game=?", (game_id,)).fetchall()
+    return [
+        {"id": aid, "hardcore": bool(mode), "ts": stamp}
+        for aid, mode, stamp, payload in rows
+        if str(json.loads(payload).get("u", "")).lower() == user.lower()
+    ]

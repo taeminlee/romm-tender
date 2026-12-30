@@ -1344,5 +1344,6 @@ export const savesRollbackToVersion = callable<[number, string, number], Rollbac
 export const copySaveToSlot = callable<[number, number, string], CopySaveToSlotStatus>("copy_save_to_slot");
 
 // Achievements callables
+export const getCachedPc98Achievements = callable<[number], { success: boolean; achievements: AchievementList["achievements"]; progress: AchievementProgress | null }>("get_cached_pc98_achievements");
 export const getAchievements = callable<[number], AchievementList>("get_achievements");
 export const getAchievementProgress = callable<[number], AchievementProgress>("get_achievement_progress");

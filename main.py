@@ -137,6 +137,14 @@ class Plugin:
             logger=decky.logger,
         )
         self.settings = result.stores.settings
+        import fork_pc98_offline
+        import fork_ra_list
+
+        def cached_pc98_id(rom_id):
+            root = fork_pc98_offline.cache_root(decky.DECKY_USER_HOME, self.settings)
+            return fork_pc98_offline.cached_game_id(root, int(rom_id))
+
+        fork_ra_list.configure_offline_cache(cached_pc98_id)
         self._debug_logger = result.handles.debug_logger
         self._prune_gate_logger = decky.logger
         # Persistence adapter — held directly for the disk-touching callable
@@ -229,8 +237,9 @@ class Plugin:
             try:
                 import fork_ra_offline
 
-                fork_ra_offline.retry_pending()
                 await self._save_sync_service.retry_pending_sram()
+                await self._save_sync_service.retry_pc98_offline()
+                fork_ra_offline.retry_pending()
             except Exception as error:
                 decky.logger.warning(f"Pending SRAM retry failed: {error}")
 
@@ -1089,6 +1098,13 @@ class Plugin:
         return {"success": True, "items": items, "prune_lease_token": token}
 
     # ── Achievements delegation to AchievementsService ───────
+
+    async def get_cached_pc98_achievements(self, rom_id):
+        import fork_pc98_offline
+
+        root = fork_pc98_offline.cache_root(decky.DECKY_USER_HOME, self.settings)
+        result = await asyncio.to_thread(fork_pc98_offline.cached_achievement_view, root, int(rom_id))
+        return result or {"success": False, "achievements": [], "progress": None}
 
     async def get_achievements(self, rom_id):
         return await self._achievements_service.get_achievements(rom_id)

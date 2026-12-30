@@ -14,7 +14,7 @@
 
 import { useState, useEffect, useRef, FC, type ReactElement } from "react";
 import { DialogButton } from "@decky/ui";
-import { getAchievements, getAchievementProgress, debugLog } from "../api/backend";
+import { getAchievements, getAchievementProgress, getCachedPc98Achievements, debugLog } from "../api/backend";
 import type { Achievement, AchievementProgress, EarnedAchievement } from "../types";
 import { scrollFocusedToCenter } from "../utils/scrollHelpers";
 import {
@@ -223,14 +223,28 @@ export const AchievementsTab: FC<AchievementsTabProps> = ({ romId, raId, isActiv
   // so a store flip can't wedge the spinner.
   useEffect(() => {
     if (!isActive || !raId) return;
-    if (loadedRef.current) return;
+    if (loadedRef.current && !isOffline) return;
 
     // Known-offline fast path: the server fetch runs the retry ladder, so on a
     // known-unreachable server it would hang "Loading achievements…" for tens of
     // seconds. Skip it — the render shows a short degraded line while any
     // last-known list stays visible. The ref stays false, so a flip back to
     // connected re-runs this effect (isOffline dep) and loads.
-    if (isOffline) return;
+    if (isOffline) {
+      loadedRef.current = false;
+      if (raId < 98_000_000 || raId >= 99_000_000) return;
+      let cancelled = false;
+      detach((async () => {
+        try {
+          const result = await getCachedPc98Achievements(romId);
+          if (!cancelled && result.success) {
+            setAchievements(result.achievements);
+            setProgress(result.progress);
+          }
+        } catch { /* No cached PC-98 set. */ }
+      })());
+      return () => { cancelled = true; };
+    }
     loadedRef.current = true;
 
     const load = beginServerLoad();

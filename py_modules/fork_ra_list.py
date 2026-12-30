@@ -27,6 +27,10 @@ _lock = threading.Lock()
 _state: dict[str, Any] = {"at": 0.0, "roms": {}, "fetch": None, "busy": False}
 
 
+def configure_offline_cache(callback) -> None:
+    _state["offline_cache"] = callback
+
+
 def configure(fetch: Callable[[str], Any] | None) -> None:
     """``fetch(path)`` does an authenticated GET on the RomM server and returns parsed JSON."""
     _state["fetch"] = fetch
@@ -59,7 +63,11 @@ def _kick() -> None:
 def game_id(rom_id: Any) -> int | None:
     """The RomM RA game id for this ROM from the cache (refreshing it in the background)."""
     _kick()
-    return _state["roms"].get(str(rom_id))
+    cached = _state["roms"].get(str(rom_id))
+    if cached is not None:
+        return cached
+    callback = _state.get("offline_cache")
+    return callback(rom_id) if callback else None
 
 
 def fetch_achievements(rom_id: int) -> dict[str, Any] | None:

@@ -26,6 +26,7 @@ import fork_eden_saves
 import fork_game_config
 import fork_np2kai_core
 import fork_pc98_live
+import fork_pc98_offline
 import fork_pc98_saves
 import fork_pcsx2_saves
 import fork_ra_host
@@ -363,6 +364,7 @@ class SaveService:
 
     async def prepare_local_launch(self, rom_id: int) -> dict[str, Any]:
         """Local-only setup, including launches that skip the online preflight."""
+        await self._fork_pc98_live(rom_id, start=True, cached_only=True)
         await self._fork_auto_states(rom_id)
         return {"success": True}
 
@@ -377,6 +379,52 @@ class SaveService:
             if result.get("success") and not result.get("conflicts") and not result.get("errors"):
                 fork_live_sram.clear_pending(home, rom_id)
             elif result.get("reason") in {"offline", "server_unreachable"}:
+                break
+
+    async def retry_pc98_offline(self) -> None:
+        root = fork_pc98_offline.cache_root(fork_eden._home, self._settings)
+        if root is None:
+            return
+        with self._uow_factory() as uow:
+            installed = [rom for rom in uow.rom_installs.iter_all() if rom.system == "pc98"]
+        games = fork_pc98_offline.cached_games(root)
+        if not installed and not games:
+            return
+        client = self._config.romm_api._client
+        try:
+            await asyncio.to_thread(client.request_once, "/api/heartbeat", timeout=3)
+        except Exception:
+            return
+        for game in games:
+            try:
+                def notify(new, rom_id=game.rom_id):
+                    if not fork_pc98_live.announce(rom_id, new):
+                        asyncio.run_coroutine_threadsafe(
+                            self._config.emit("fork_ra_unlock", {"rom_id": rom_id, "new": new}), self._loop
+                        )
+                await asyncio.to_thread(
+                    game.flush,
+                    lambda payload: client.post_json("/hb/ra/pc98/hash", payload),
+                    lambda payload: client.post_json("/hb/ra/pc98/live", payload),
+                    notify,
+                )
+                if (game.folder / "save-pending.json").is_file() and not fork_pc98_live.active(game.rom_id):
+                    await self._fork_pc98_saves(game.rom_id, fork_pc98_saves.after_exit)
+                    await self._fork_pc98_live(game.rom_id, start=False, check_state=True)
+            except Exception as error:
+                self._config.logger.info(f"PC-98 offline retry pending: {error}")
+                break
+        refresh = [rom.rom_id for rom in installed if not fork_pc98_live.active(rom.rom_id)
+                   and fork_pc98_offline.needs_refresh(root, rom.rom_id)]
+        for rom_id in refresh[:4]:
+            game = fork_pc98_offline.OfflineGame(root, rom_id)
+            try:
+                await asyncio.to_thread(
+                    game.refresh, lambda path: client.request_once(path, timeout=5),
+                    self._settings.get("romm_user_id"),
+                )
+            except Exception as error:
+                self._config.logger.info(f"PC-98 offline pre-cache pending: {error}")
                 break
 
     async def _fork_auto_states(self, rom_id: int) -> None:
@@ -473,6 +521,10 @@ class SaveService:
             def fetch(path: str) -> Any:
                 return client.request_once(path, timeout=60)
 
+            root = fork_pc98_offline.cache_root(home, self._settings)
+            pending = fork_pc98_offline.OfflineGame(root, rom_id) if root else None
+            if pending and step is fork_pc98_saves.after_exit:
+                pending.mark_save()
             r = await asyncio.to_thread(
                 step,
                 home,
@@ -483,6 +535,10 @@ class SaveService:
                 fetch,
                 self._config.logger,
             )
+            if pending and step is fork_pc98_saves.after_exit and (
+                r.get("uploaded") or r.get("reason") in ("unchanged", "pristine")
+            ):
+                pending.clear_save()
             self._config.logger.info(f"PC-98 disk saves for rom {rom_id}: {r}")
             if step is fork_pc98_saves.after_exit:  # msu32: RetroArch save states, upload only
                 r = await asyncio.to_thread(
@@ -573,7 +629,7 @@ class SaveService:
         except Exception as e:  # settings must never block the game
             self._config.logger.warning(f"Game config for rom {rom_id} failed: {e}")
 
-    async def _fork_pc98_live(self, rom_id: int, start: bool, check_state: bool = False) -> None:
+    async def _fork_pc98_live(self, rom_id: int, start: bool, check_state: bool = False, cached_only: bool = False) -> None:
         """Fork addition (msu35): watch a PC-98 game's disk while it runs for RomM RA recall
         achievements (``fork_pc98_live``); after exit, once the save state is up, ask the server
         to judge it too (progress the player never saved to disk); never raises."""
@@ -596,11 +652,23 @@ class SaveService:
                 if r.get("stopped"):
                     self._config.logger.info(f"RomM RA live for rom {rom_id}: {r}")
                 return
+            if fork_pc98_live.active(rom_id):
+                return
             with self._uow_factory() as uow:
                 install = uow.rom_installs.get(int(rom_id))
             if install is None or install.system != "pc98" or not install.file_path:
                 return
             client = self._config.romm_api._client
+            root = fork_pc98_offline.cache_root(fork_eden._home, self._settings)
+            offline_game = fork_pc98_offline.OfflineGame(root, rom_id) if root else None
+            if offline_game and not cached_only and not offline_game.fresh(300):
+                try:
+                    await asyncio.to_thread(
+                        offline_game.refresh, lambda path: client.request_once(path, timeout=5),
+                        self._settings.get("romm_user_id"),
+                    )
+                except Exception as error:
+                    self._config.logger.info(f"PC-98 offline definition refresh pending: {error}")
             loop = self._config.loop
             config = self._config
 
@@ -631,6 +699,8 @@ class SaveService:
                 self._config.logger,
                 post_hash,
                 port,
+                offline_game,
+                cached_only,
             )
             self._config.logger.info(f"RomM RA live for rom {rom_id}: {r}")
         except Exception as e:  # achievements must never block the game

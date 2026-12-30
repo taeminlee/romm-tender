@@ -152,14 +152,16 @@ class Watcher:
         poll: float = POLL_SECONDS,
         settle: float = SETTLE_SECONDS,
         mailbox: Mailbox | None = None,
+        offline_game=None,
     ) -> None:
         self.rom_id, self.files, self.paths = int(rom_id), files, paths
         self.post, self.notify, self.logger = post, notify, logger
         self.mailbox = mailbox
+        self.offline_game = offline_game
         self.poll, self.settle = poll, settle
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self._seen = self._stamp()
+        self._seen = None if offline_game else self._stamp()
         self._sent: str | None = None
         self.sent_count = 0
 
@@ -186,11 +188,27 @@ class Watcher:
         return self.send()
 
     def send(self) -> bool:
+        stamp = self._stamp()
         changes = saves.diff(self.files, self.paths)
+        if self._stamp() != stamp:
+            return False
         h = saves.changes_hash(changes)
         if h == self._sent or not changes:
             return False
         raw = pack_bytes(self.files, changes)
+        if self.offline_game:
+            new = self.offline_game.evaluate(self.paths, raw, stable=lambda: self._stamp() == stamp)
+            if self._stamp() != stamp:
+                return False
+            self.offline_game.mark_save()
+            self.offline_game.queue_latest(raw)
+            if new:
+                self.announce(new)
+            # The reconnect worker submits persisted evidence. Keep evaluating
+            # immediately while offline or while an HTTP request is delayed.
+            self._sent = h
+            self.sent_count += 1
+            return True
         if len(raw) > MAX_ZIP:
             if self.logger:
                 self.logger.info(f"RomM RA live: rom {self.rom_id} changes too large ({len(raw)} bytes)")
@@ -252,7 +270,33 @@ def start(
     logger: Any = None,
     post_hash: Callable[[dict[str, Any]], Any] | None = None,
     cmd_port: int | None = None,
+    offline_game=None,
+    cached_only: bool = False,
 ) -> dict[str, Any]:
+    if offline_game and offline_game.ready:
+        files = offline_game.files
+        paths = saves._paths(files, file_path, rom_dir)
+        if not paths:
+            return {"started": False, "reason": "no_disks"}
+        md5 = launch_md5(file_path)
+        linked = bool(md5 and offline_game.register_proxy(md5))
+        if md5 and not linked and not cached_only and post_hash and cmd_port:
+            try:
+                answer = post_hash({"rom_id": int(rom_id), "md5": md5})
+                linked = bool(isinstance(answer, dict) and answer.get("ok"))
+            except Exception:
+                pass
+        mailbox = Mailbox(cmd_port) if linked and cmd_port else None
+        w = Watcher(rom_id, files, paths, post, notify, logger, mailbox=mailbox, offline_game=offline_game)
+        with _lock:
+            old = _watchers.pop(int(rom_id), None)
+            _watchers[int(rom_id)] = w
+        if old:
+            old.stop(final=False)
+        w.start()
+        return {"started": True, "images": len(paths), "offline": True, "retroarch_popups": mailbox is not None}
+    if cached_only:
+        return {"started": False, "reason": "offline_cache_missing"}
     cfg = fetch("/hb/deck/ra-config")
     if not isinstance(cfg, dict) or not cfg.get("enabled"):
         return {"started": False, "reason": "disabled"}
@@ -287,3 +331,17 @@ def stop(rom_id: int) -> dict[str, Any]:
         return {"stopped": False}
     w.stop(final=True)
     return {"stopped": True, "sent": w.sent_count}
+
+
+def active(rom_id: int) -> bool:
+    with _lock:
+        return int(rom_id) in _watchers
+
+
+def announce(rom_id: int, new: list[dict[str, Any]]) -> bool:
+    with _lock:
+        watcher = _watchers.get(int(rom_id))
+    if watcher:
+        watcher.announce(new)
+        return True
+    return False
