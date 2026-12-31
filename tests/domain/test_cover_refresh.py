@@ -4,6 +4,7 @@ from domain.cover_refresh import (
     _strip_cover_ts,
     count_cover_refreshes,
     cover_ts_only_change,
+    equivalent_cover_source,
     fresh_cover_source,
     scan_cover_refresh_candidates,
 )
@@ -18,12 +19,21 @@ def _bound(app_id, cover_source):
 
 
 class TestFreshCoverSource:
-    def test_prefers_path_cover_large(self):
+    def test_prefers_path_cover_small(self):
         rom = {"path_cover_large": "/large.png?ts=1", "path_cover_small": "/small.png?ts=1"}
-        assert fresh_cover_source(rom) == "/large.png?ts=1"
+        assert fresh_cover_source(rom) == "/small.png?ts=1"
 
-    def test_falls_back_to_path_cover_small(self):
-        assert fresh_cover_source({"path_cover_small": "/small.png?ts=1"}) == "/small.png?ts=1"
+    def test_falls_back_to_path_cover_large(self):
+        assert fresh_cover_source({"path_cover_large": "/large.png?ts=1"}) == "/large.png?ts=1"
+
+    def test_reuses_large_cover_for_same_timestamp_thumbnail(self):
+        stored = "/assets/romm/resources/roms/21/330/cover/big.png?ts=1"
+        fresh = "/assets/romm/resources/roms/21/330/cover/small.png?ts=1"
+        assert equivalent_cover_source(stored, fresh)
+        assert not equivalent_cover_source(stored, fresh.replace("ts=1", "ts=2"))
+        assert not equivalent_cover_source(stored, fresh.replace("/330/", "/331/"))
+        assert scan_cover_refresh_candidates([{"id": 330, "path_cover_small": fresh}],
+                                             {"330": _bound(3, stored)}).changed == []
 
     def test_no_cover_fields_is_none(self):
         assert fresh_cover_source({"id": 1, "name": "Game"}) is None

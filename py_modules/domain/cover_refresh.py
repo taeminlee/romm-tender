@@ -34,14 +34,28 @@ class CoverRefreshScan(NamedTuple):
 def fresh_cover_source(rom: dict[str, Any]) -> str | None:
     """Return *rom*'s fresh cover source string, or ``None`` when it has no cover.
 
-    The fingerprint is the full RomM cover source (``path_cover_large`` else
-    ``path_cover_small``, the embedded ``?ts=…`` cache-buster included),
-    compared as an opaque string. An empty string counts as no cover.
+    Steam grid covers use the RomM thumbnail when available. The full source,
+    including its ``?ts=…`` cache-buster, identifies the artwork version.
+    An empty string counts as no cover.
     """
-    slug = str(rom.get("platform_slug") or rom.get("platform_fs_slug") or "").lower().replace("-", "").replace("_", "")
-    if slug in {"pc98", "pc9800"}:
-        return rom.get("path_cover_small") or rom.get("path_cover_large") or None
-    return rom.get("path_cover_large") or rom.get("path_cover_small") or None
+    return rom.get("path_cover_small") or rom.get("path_cover_large") or None
+
+
+def equivalent_cover_source(stored: str | None, fresh: str | None) -> bool:
+    """Reuse an already downloaded large cover for its same-version thumbnail."""
+    if stored == fresh:
+        return True
+    if not stored or not fresh:
+        return False
+    base, sep, query = stored.partition("?")
+    new_base, new_sep, new_query = fresh.partition("?")
+    if not sep or not new_sep or query != new_query or not any(p.startswith("ts=") for p in query.split("&")):
+        return False
+    old_dir, _, old_name = base.rpartition("/")
+    new_dir, _, new_name = new_base.rpartition("/")
+    return (old_dir == new_dir and old_dir.endswith("/cover")
+            and old_name in {"big.png", "big.jpg", "big.webp"}
+            and new_name in {"small.png", "small.jpg", "small.webp"})
 
 
 def _strip_cover_ts(source: str) -> str:
@@ -103,7 +117,7 @@ def scan_cover_refresh_candidates(
         if entry is None or entry.get("app_id") is None:
             continue
         stored = entry.get("cover_source")
-        if stored == fresh:
+        if equivalent_cover_source(stored, fresh):
             continue
         if stored is None:
             null_fingerprint.append((rom_id, fresh))

@@ -55,7 +55,7 @@ from domain.artwork_paths import (
     staging_filename,
     with_tmp_suffix,
 )
-from domain.cover_refresh import cover_ts_only_change, fresh_cover_source, scan_cover_refresh_candidates
+from domain.cover_refresh import cover_ts_only_change, equivalent_cover_source, fresh_cover_source, scan_cover_refresh_candidates
 from domain.sync_stage import SyncStage
 from lib.errors import RommNotFoundError, classify_error
 from lib.list_result import ErrorCode
@@ -295,7 +295,7 @@ class ArtworkService:
             stored_source = rom.cover_source if rom is not None else None
             seedable = rom is not None and rom.shortcut_app_id is not None and not self._is_multi_version(uow, rom)
             app_id = rom.shortcut_app_id if rom is not None else None
-        if stored_source is not None and stored_source != cover_url:
+        if stored_source is not None and not equivalent_cover_source(stored_source, cover_url):
             return None, stored_source
         if self._cover_art_file_store.exists(cache_path):
             return cache_path, stored_source
