@@ -1139,7 +1139,7 @@ class TestDownloadArtworkProgress:
         async def record(stage, **kwargs):
             frames.append({"stage": str(stage), **kwargs})
 
-        # 120 covers → first + every 50th + last = covers 1, 50, 100, 120.
+        # Report each four-cover group instead of waiting for 50 downloads.
         roms = [{"id": i, "name": f"G{i}", "path_cover_large": f"/c{i}.png"} for i in range(120)]
         await artwork_service.download_artwork(
             roms,
@@ -1150,7 +1150,7 @@ class TestDownloadArtworkProgress:
             label="Game Boy Advance",
         )
 
-        assert [f["current"] for f in frames] == [1, 50, 100, 120]
+        assert [f["current"] for f in frames] == [1, *range(4, 121, 4)]
         for f in frames:
             assert f["stage"] == "fetching"
             # The cover phase carries the ``covers`` sub-stage so the bar fills the
@@ -1161,6 +1161,28 @@ class TestDownloadArtworkProgress:
             assert f["total_steps"] == 9
         assert frames[0]["message"] == "Preparing covers for Game Boy Advance (1/120)"
         assert frames[-1]["message"] == "Preparing covers for Game Boy Advance (120/120)"
+
+    @pytest.mark.asyncio
+    async def test_batch_downloads_uncached_thumbnails_and_falls_back_for_missing(
+        self, artwork_service, steam_config, file_store, romm_api, tmp_path
+    ):
+        steam_config.grid_dir.return_value = str(tmp_path / "grid")
+        romm_api.supports_cover_batch = True
+        romm_api.download_cover.side_effect = _writing_download(file_store)
+
+        def batch(requests):
+            _, dest = requests[1]
+            file_store.files[dest] = b"batch bytes"
+            return {1}
+
+        romm_api.download_cover_batch.side_effect = batch
+        roms = [{"id": i, "name": f"G{i}", "path_cover_small": f"/c{i}.png"} for i in (1, 2)]
+        result = await artwork_service.download_artwork(
+            roms, emit_progress=_noop_emit_progress, is_cancelling=_not_cancelling
+        )
+        assert set(result) == {1, 2}
+        assert file_store.files[result[1]] == b"batch bytes"
+        assert romm_api.download_cover.call_count == 1
 
     @pytest.mark.asyncio
     async def test_blank_label_falls_back_to_bare_message(

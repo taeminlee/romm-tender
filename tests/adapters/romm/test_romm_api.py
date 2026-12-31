@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
@@ -648,6 +649,20 @@ class TestDownloadCoverFromUrl:
         api.download_cover_from_url("https://cdn.example.com/x.png", "/tmp/cover.png")
         # The external CDN fetch routes through the bearer-free download_external.
         client.download_external.assert_called_once_with("https://cdn.example.com/x.png", "/tmp/cover.png")
+
+
+def test_cover_batch_accepts_only_matching_sources(tmp_path):
+    api, client = _make_api()
+    data = b"\x89PNG\r\n\x1a\nthumbnail"
+    encoded = base64.b64encode(data).decode("ascii")
+    client.request_once.return_value = {"covers": {
+        "1": {"source": "/one.png?ts=1", "png": encoded},
+        "2": {"source": "/two.png?ts=old", "png": encoded},
+    }}
+    one, two = tmp_path / "1.png", tmp_path / "2.png"
+    assert api.download_cover_batch({1: ("/one.png?ts=1", str(one)), 2: ("/two.png?ts=new", str(two))}) == {1}
+    assert one.read_bytes() == data
+    assert not two.exists()
 
 
 class TestListVirtualCollections:

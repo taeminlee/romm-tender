@@ -81,7 +81,7 @@ class _CoverWrite:
 # Emit a cover-download progress frame on the first cover, every Nth cover, and
 # the last one, so a large library's cover phase narrates its progress (a moving
 # counter, not a frozen bar) without a WebSocket frame per cover.
-_COVER_PROGRESS_INTERVAL = 50
+_COVER_PROGRESS_INTERVAL = 4
 
 if TYPE_CHECKING:
     import logging
@@ -248,18 +248,52 @@ class ArtworkService:
                 sub_stage="covers",
             )
 
-        for start in range(0, total, 4):
+        batch_available = getattr(self._romm_api, "supports_cover_batch", False) is True
+        # HB can return many authenticated thumbnails in one request. Ordinary
+        # RomM servers keep the individual-cover path if the extension is absent.
+        for start in range(0, total, 16):
             if is_cancelling():
                 return cover_paths
             if start == 0:
                 await progress(1)
-            completed = min(start + 4, total)
-            await asyncio.gather(*(fetch_cover(rom) for rom in all_roms[start:completed]))
-            milestone = (completed // _COVER_PROGRESS_INTERVAL) * _COVER_PROGRESS_INTERVAL
-            if start < milestone <= completed:
-                await progress(milestone)
-            if completed == total and total != 1 and milestone != total:
-                await progress(total)
+            completed = min(start + 16, total)
+            group = all_roms[start:completed]
+            if batch_available:
+                requests = {}
+                for rom in group:
+                    rom_id = rom["id"]
+                    source = fresh_cover_source(rom)
+                    if not source or source != rom.get("path_cover_small"):
+                        continue
+                    cache_path = self._cache_path(rom_id)
+                    existing, stored_source = self._resolve_cached_cover(rom_id, cache_path, grid, source)
+                    if existing:
+                        cover_paths[rom_id] = existing
+                        if applied_sources is not None:
+                            applied_sources[rom_id] = source
+                    elif not stored_source or not self._cover_art_file_store.exists(cache_path):
+                        requests[rom_id] = (source, cache_path)
+                if len(requests) >= 2:
+                    try:
+                        received = await self._loop.run_in_executor(None, self._romm_api.download_cover_batch, requests)
+                        if not received:
+                            batch_available = False
+                        for rom_id in received:
+                            source, cache_path = requests[rom_id]
+                            self._cover_art_file_store.remove_file(self._meta_path(rom_id))
+                            cover_paths[rom_id] = cache_path
+                            if applied_sources is not None:
+                                applied_sources[rom_id] = source
+                        self._logger.info("Cover batch: %d/%d thumbnails downloaded", len(received), len(requests))
+                    except Exception as error:
+                        self._logger.info("Cover batch unavailable; using individual downloads: %s", error)
+                        batch_available = False
+            for offset in range(0, len(group), _COVER_PROGRESS_INTERVAL):
+                if is_cancelling():
+                    return cover_paths
+                batch_end = offset + _COVER_PROGRESS_INTERVAL
+                await asyncio.gather(*(fetch_cover(rom) for rom in group[offset:batch_end] if rom["id"] not in cover_paths))
+                await progress(min(start + batch_end, completed))
 
         return cover_paths
 

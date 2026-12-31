@@ -6,8 +6,12 @@ directly to HTTP endpoints via RommHttpAdapter.
 
 from __future__ import annotations
 
+import base64
 import logging
+import os
+import tempfile
 import urllib.parse
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from lib.errors import (
@@ -209,6 +213,38 @@ class RommApiAdapter:
 
     def download_cover_from_url(self, url: str, dest: str) -> None:
         self._client.download_external(url, dest)
+
+    supports_cover_batch = True
+
+    def download_cover_batch(self, covers: dict[int, tuple[str, str]]) -> set[int]:
+        """Fetch HB's authenticated thumbnail batch, keeping exact source fingerprints."""
+        if not covers or len(covers) > 16:
+            return set()
+        query = urllib.parse.urlencode({"ids": ",".join(map(str, covers))})
+        response = self._client.request_once(f"/hb/deck/cover-batch?{query}", timeout=20)
+        downloaded = set()
+        for rom_id, (source, dest) in covers.items():
+            entry = response.get("covers", {}).get(str(rom_id), {})
+            if entry.get("source") != source or not entry.get("png"):
+                continue
+            try:
+                data = base64.b64decode(entry["png"], validate=True)
+                if len(data) > 1024 * 1024 or not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                    continue
+                path = Path(dest)
+                temporary = None
+                try:
+                    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+                        temporary = stream.name
+                        stream.write(data)
+                    os.replace(temporary, path)
+                finally:
+                    if temporary:
+                        Path(temporary).unlink(missing_ok=True)
+                downloaded.add(rom_id)
+            except (OSError, ValueError):
+                continue
+        return downloaded
 
     # ── Collections ───────────────────────────────────────────────────
 

@@ -305,6 +305,10 @@ class RommRomReader(Protocol):
         """
         ...
 
+    def download_cover_batch(self, covers: dict[int, tuple[str, str]]) -> set[int]:
+        """Fetch visible thumbnails together, returning IDs installed at their cache paths."""
+        ...
+
 
 class RommSaveApi(Protocol):
     """RomM saves API surface (list, up/download, confirm, summary, delete)."""
