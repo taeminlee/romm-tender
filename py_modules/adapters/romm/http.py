@@ -567,7 +567,7 @@ class RommHttpAdapter:
                     break
                 f.write(chunk)
                 downloaded += len(chunk)
-                if progress_callback and total:
+                if progress_callback:
                     progress_callback(downloaded, total)
         return total, downloaded
 
@@ -638,6 +638,11 @@ class RommHttpAdapter:
                         meta_sent[0] = True
                         on_meta(self._range_supported(status, resp.headers))
                     mode, seed, total = self._resume_branch(resp, status, existing_size)
+                    # Report initial progress before opening the destination.
+                    # The download service's callback can abort a cancelled
+                    # attempt here, before a late retry truncates its file.
+                    if progress_callback is not None:
+                        progress_callback(seed, total)
                     total, downloaded = self._stream_to_file(
                         resp,
                         dest_path,

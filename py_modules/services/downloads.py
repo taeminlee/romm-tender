@@ -690,7 +690,7 @@ class DownloadService:
             if now - last_log[0] >= 30.0:
                 last_log[0] = now
                 self._log_download_progress(rom_name, downloaded, total)
-            if now - last_emit[0] < 0.5 and downloaded < total:
+            if now - last_emit[0] < 0.5 and (not total or downloaded < total):
                 return
             last_emit[0] = now
             progress = downloaded / total if total else 0
@@ -962,6 +962,7 @@ class DownloadService:
         # handler can reconcile a race-committed install (#1049). Stays ``None``
         # while waiting on the concurrency semaphore or during the transfer.
         post_io_future: asyncio.Future[tuple[str | None, str | None]] | None = None
+        transfer_future: asyncio.Future[None] | None = None
 
         try:
             self._logger.info(f"Download starting: {rom_name} (rom_id={rom_id}, multi={has_multiple}) -> {target_path}")
@@ -991,41 +992,53 @@ class DownloadService:
                 self._download_queue[rom_id]["status"] = "downloading"
 
                 if has_multiple:
-                    # Multi-file ROM: API returns ZIP, download to temp then extract
+                    # A corrupt transfer must not be resumed or extracted into
+                    # an existing partial directory. Retry once from byte zero.
                     tmp_zip = target_path + _ZIP_TMP_EXT
-                    await self._loop.run_in_executor(
-                        None,
-                        partial(
-                            self._romm_api.download_rom_content,
+                    for attempt in range(2):
+                        transfer_future = self._loop.run_in_executor(
+                            None,
+                            partial(
+                                self._romm_api.download_rom_content,
+                                rom_id,
+                                file_name,
+                                tmp_zip,
+                                progress_callback,
+                                resume=resume and attempt == 0,
+                                on_meta=on_meta,
+                            ),
+                        )
+                        await asyncio.shield(transfer_future)
+                        post_io_future = self._loop.run_in_executor(
+                            None,
+                            self._post_download_multi_io,
                             rom_id,
+                            rom_detail,
+                            target_path,
                             file_name,
-                            tmp_zip,
-                            progress_callback,
-                            resume=resume,
-                            on_meta=on_meta,
-                        ),
-                    )
-                    post_io_future = self._loop.run_in_executor(
-                        None,
-                        self._post_download_multi_io,
-                        rom_id,
-                        rom_detail,
-                        target_path,
-                        file_name,
-                        system,
-                        extract_dir_name,
-                    )
-                    # Shield the commit await: a cancel here must propagate to this
-                    # coroutine WITHOUT cancelling the underlying future, so
-                    # ``_reconcile_post_io`` can re-await it for the real result. A
-                    # bare ``await`` cancels the asyncio future (the executor thread
-                    # still commits), so the re-await would raise CancelledError and
-                    # the committed install would be mis-reported as not committed
-                    # → torn down (#1049).
-                    final_path, post_io_error = await asyncio.shield(post_io_future)
+                            system,
+                            extract_dir_name,
+                        )
+                        try:
+                            final_path, post_io_error = await asyncio.shield(post_io_future)
+                        except zipfile.BadZipFile as error:
+                            if attempt:
+                                raise
+                            self._logger.warning(
+                                f"ZIP integrity check failed for {rom_name}; restarting download: {error}"
+                            )
+                            self._cleanup_partial_download(target_path, True, extract_dir_name)
+                            post_io_future = None
+                            self._download_queue[rom_id]["status"] = "downloading"
+                            self._apply_download_progress(
+                                rom_id, rom_name, platform_name, file_name, 0, 0,
+                                rom_detail.get("fs_size_bytes", 0),
+                            )
+                            continue
+                        break
                 else:
                     tmp_path = target_path + _TMP_EXT
-                    await self._loop.run_in_executor(
+                    transfer_future = self._loop.run_in_executor(
                         None,
                         partial(
                             self._romm_api.download_rom_content,
@@ -1037,11 +1050,12 @@ class DownloadService:
                             on_meta=on_meta,
                         ),
                     )
+                    await asyncio.shield(transfer_future)
                     post_io_future = self._loop.run_in_executor(
                         None, self._post_download_single_io, rom_id, rom_detail, target_path, system
                     )
-                    # Shielded so a racing cancel leaves the future intact for
-                    # ``_reconcile_post_io`` to re-await (see the multi-file branch).
+                    # Shield the commit await so a racing cancel leaves the future
+                    # intact for _reconcile_post_io to inspect (#1049).
                     final_path, post_io_error = await asyncio.shield(post_io_future)
 
                 if post_io_error is not None or final_path is None:
@@ -1054,6 +1068,21 @@ class DownloadService:
                 await self._finalize_download_complete(rom_id, rom_detail, final_path, rom_name, platform_name)
 
         except asyncio.CancelledError:
+            # A cancelled asyncio wrapper does not stop its executor thread.
+            # Wait for the old writer before deleting/reusing the temporary
+            # file or exposing a paused entry that can be resumed.
+            if not control.paused:
+                control.cancelled = True
+            if transfer_future is not None:
+                while True:
+                    try:
+                        await asyncio.shield(transfer_future)
+                        break
+                    except asyncio.CancelledError:
+                        if transfer_future.done():
+                            break
+                    except Exception:
+                        break
             # The cancel/pause may have raced a committing install. Executor
             # threads run to completion, so wait for the post-IO future before
             # deciding (#1049).

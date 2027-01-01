@@ -2341,6 +2341,20 @@ class TestDownloadResume:
         req = mock_open.call_args[0][0]
         assert req.get_header("Range") == "bytes=4-"
 
+    def test_cancelled_transfer_does_not_truncate_destination_before_streaming(self, tmp_path):
+        adapter = _resume_adapter()
+        dest = tmp_path / "rom.tmp"
+        dest.write_bytes(b"existing partial")
+        resp = _make_resp(200, {"Content-Length": "5"}, b"FRESH")
+
+        def cancelled(_downloaded, _total):
+            raise asyncio.CancelledError()
+
+        with patch("urllib.request.urlopen", return_value=resp), pytest.raises(asyncio.CancelledError):
+            adapter.download("/api/roms/1/content/rom", str(dest), progress_callback=cancelled)
+
+        assert dest.read_bytes() == b"existing partial"
+
     def test_no_range_header_without_resume(self, tmp_path):
         adapter = _resume_adapter()
         dest = str(tmp_path / "rom.tmp")

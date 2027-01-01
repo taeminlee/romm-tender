@@ -3523,6 +3523,107 @@ class TestDoDownloadZipFailure:
         assert not os.path.exists(target_path + ".zip.tmp")
 
 
+    @pytest.mark.asyncio
+    async def test_crc_failure_retries_from_zero_and_installs_valid_archive(self, plugin, tmp_path):
+        import io
+        import zipfile
+        from unittest.mock import patch
+
+        import decky
+
+        decky.DECKY_USER_HOME = str(tmp_path)
+        service = plugin._download_service
+        service._retrodeck_paths = FakeRetroDeckPaths(
+            roms=str(tmp_path / "retrodeck" / "roms"),
+            bios=str(tmp_path / "retrodeck" / "bios"),
+        )
+        roms_dir = tmp_path / "retrodeck" / "roms" / "saturn"
+        roms_dir.mkdir(parents=True)
+        target_path = str(roms_dir / "game.zip")
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as zip_file:
+            zip_file.writestr("disc1.chd", b"first-disc-data")
+            zip_file.writestr("disc2.chd", b"second-disc-data")
+        valid_zip = archive.getvalue()
+        bad_zip = valid_zip.replace(b"first-disc-data", b"First-disc-data", 1)
+        attempts = []
+
+        def fake_download(_rom_id, _filename, dest, _progress_callback=None, *, resume=False, on_meta=None):
+            attempts.append(resume)
+            with open(dest, "wb") as stream:
+                stream.write(bad_zip if len(attempts) == 1 else valid_zip)
+
+        rom_detail = {
+            "id": 66, "name": "Game", "fs_name": "game.zip", "fs_name_no_ext": "game",
+            "platform_slug": "saturn", "platform_name": "Saturn", "has_multiple_files": True,
+        }
+        _seed_rom(plugin._uow, 66, platform_slug="saturn")
+        service._loop = asyncio.get_running_loop()
+        service._download_queue[66] = {"rom_id": 66, "status": "downloading", "progress": 0}
+        with patch.object(plugin._romm_api, "download_rom_content", side_effect=fake_download):
+            await service._do_download(66, rom_detail, target_path, "saturn", "game.zip", resume=True)
+
+        assert attempts == [True, False]
+        assert service._download_queue[66]["status"] == "completed"
+        assert plugin._uow.rom_installs.get(66) is not None
+        assert not os.path.exists(target_path + ".zip.tmp")
+        assert (roms_dir / "game.m3u" / "disc1.chd").read_bytes() == b"first-disc-data"
+
+
+    @pytest.mark.asyncio
+    async def test_cancel_waits_for_transfer_writer_before_releasing_download(self, plugin, tmp_path):
+        import threading
+        from unittest.mock import patch
+
+        import decky
+
+        decky.DECKY_USER_HOME = str(tmp_path)
+        service = plugin._download_service
+        service._retrodeck_paths = FakeRetroDeckPaths(
+            roms=str(tmp_path / "retrodeck" / "roms"),
+            bios=str(tmp_path / "retrodeck" / "bios"),
+        )
+        roms_dir = tmp_path / "retrodeck" / "roms" / "saturn"
+        roms_dir.mkdir(parents=True)
+        target_path = str(roms_dir / "game.chd")
+        started = threading.Event()
+        release_writer = threading.Event()
+
+        def blocked_transfer(_rom_id, _filename, dest, _progress_callback=None, *, resume=False, on_meta=None):
+            with open(dest, "wb") as stream:
+                stream.write(b"partial")
+                stream.flush()
+                started.set()
+                assert release_writer.wait(timeout=3)
+                stream.write(b"old writer tail")
+
+        rom_detail = {
+            "id": 66, "name": "Game", "fs_name": "game.chd",
+            "platform_slug": "saturn", "has_multiple_files": False,
+        }
+        service._loop = asyncio.get_running_loop()
+        service._download_queue[66] = {"rom_id": 66, "status": "downloading", "progress": 0}
+        service._download_in_progress.add(66)
+
+        with patch.object(plugin._romm_api, "download_rom_content", side_effect=blocked_transfer):
+            task = asyncio.create_task(service._do_download(66, rom_detail, target_path, "saturn", "game.chd"))
+            service._download_tasks[66] = task
+            try:
+                assert await asyncio.to_thread(started.wait, 3)
+                assert service.cancel_download(66)["success"]
+                await asyncio.sleep(0)
+                assert not task.done()
+                assert 66 in service._download_in_progress
+                assert os.path.exists(target_path + ".tmp")
+            finally:
+                release_writer.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        assert not os.path.exists(target_path + ".tmp")
+        assert 66 not in service._download_in_progress
+
+
 class TestDoDownloadPostDecodeTraversal:
     """#968: a ZIP member that passes the ZIP-slip check but decodes to a traversal."""
 
