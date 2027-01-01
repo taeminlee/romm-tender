@@ -1468,6 +1468,156 @@ class TestFetchPlatformUnit:
         assert not skipped
         assert [(row["id"], row["name"]) for row in rows] == [(10, "A"), (12, "C changed"), (13, "D")]
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("combined_valid", [True, False])
+    async def test_combined_delta_merges_platforms_with_different_checkpoints(
+        self, plugin, fake_romm_api, combined_valid
+    ):
+        import json
+        from datetime import datetime, timedelta
+
+        from domain.platform_sync_state import PlatformSyncState
+
+        _use_fake_romm(plugin, fake_romm_api)
+        now = datetime.now(UTC)
+        older = (now - timedelta(hours=2)).isoformat()
+        newer = (now - timedelta(hours=1)).isoformat()
+        units = [
+            WorkUnit(type="platform", id=1, name="GBA", slug="gba", rom_count=2),
+            WorkUnit(type="platform", id=2, name="SNES", slug="snes", rom_count=2),
+        ]
+        for unit, ids, cutoff in zip(units, [[10, 11], [20, 21]], [older, newer], strict=True):
+            cached = [{"id": rid, "platform_id": int(unit.id),
+                       "name": f"ROM {rid}", "updated_at": cutoff} for rid in ids]
+            for row in cached:
+                _seed_rom_row(plugin, row["id"], app_id=1000 + row["id"],
+                              platform_slug=unit.slug, name=row["name"])
+            with plugin._uow:
+                plugin._uow.platform_sync_state.save(PlatformSyncState(
+                    platform_slug=unit.slug, completed_at=cutoff, rom_count=2,
+                    snapshot_json=json.dumps(cached), snapshot_since=cutoff,
+                ))
+
+        # ID 11 moves platforms, 21 disappears, and new ID 12 has an older
+        # timestamp than both checkpoints, so the inventory must recover it.
+        moved = {"id": 11, "platform_id": 2, "name": "Moved", "updated_at": now.isoformat()}
+        changed = {"id": 20, "platform_id": 2, "name": "Updated", "updated_at": now.isoformat()}
+        missing = {"id": 12, "platform_id": 1, "name": "New", "updated_at": older}
+        fake_romm_api.list_roms_for_platforms = MagicMock()
+        fake_romm_api.list_platforms_rom_ids = MagicMock(return_value={
+            "rom_id_index": [10, 11, 12, 20], "total": 4 if combined_valid else 5,
+        })
+        fake_romm_api.list_roms_for_platforms_updated_after = MagicMock(
+            side_effect=[{"items": [moved], "total": 2}, {"items": [changed], "total": 2}]
+        )
+        fake_romm_api.list_platform_rom_ids = MagicMock(side_effect=lambda pid: {
+            "rom_id_index": [10, 12] if pid == 1 else [11, 20], "total": 2,
+        })
+        fake_romm_api.list_roms_updated_after = MagicMock(side_effect=lambda pid, *args: {
+            "items": [] if pid == 1 else [moved, changed], "total": 0 if pid == 1 else 2,
+        })
+        fake_romm_api.list_roms_by_ids = MagicMock(return_value={"items": [missing]})
+
+        fetcher = plugin._sync_service._fetcher
+        await fetcher.prime_platform_batches(units)
+        results = [await fetcher.fetch_platform_unit(unit) for unit in units]
+        assert [[(row["id"], row["name"]) for row in rows] for rows, _ in results] == [
+            [(10, "ROM 10"), (12, "New")], [(11, "Moved"), (20, "Updated")]
+        ]
+        assert all(not skipped for _, skipped in results)
+        fake_romm_api.list_platforms_rom_ids.assert_called_once_with([1, 2])
+        assert fake_romm_api.list_roms_for_platforms_updated_after.call_args_list[0].args == (
+            [1, 2], older, LIST_PAGE_SIZE, 0
+        )
+        if combined_valid:
+            assert fake_romm_api.list_roms_for_platforms_updated_after.call_args_list[1].args == (
+                [1, 2], older, LIST_PAGE_SIZE, 1
+            )
+            fake_romm_api.list_platform_rom_ids.assert_not_called()
+            fake_romm_api.list_roms_updated_after.assert_not_called()
+        else:
+            assert fake_romm_api.list_platform_rom_ids.call_count == 2
+            assert fake_romm_api.list_roms_updated_after.call_count == 2
+        fake_romm_api.list_roms_by_ids.assert_called_once_with([12])
+
+    @pytest.mark.asyncio
+    async def test_twenty_unchanged_platforms_share_two_requests(self, plugin, fake_romm_api):
+        import json
+        from datetime import datetime
+
+        from domain.platform_sync_state import PlatformSyncState
+
+        _use_fake_romm(plugin, fake_romm_api)
+        cutoff = datetime.now(UTC).isoformat()
+        units = [
+            WorkUnit(type="platform", id=i, name=f"Platform {i}", slug=f"platform-{i}", rom_count=1)
+            for i in range(1, 21)
+        ]
+        ids = [1000 + int(unit.id) for unit in units]
+        for unit, rom_id in zip(units, ids, strict=True):
+            _seed_rom_row(plugin, rom_id, app_id=rom_id + 1000, platform_slug=unit.slug, name="Game")
+            with plugin._uow:
+                plugin._uow.platform_sync_state.save(PlatformSyncState(
+                    platform_slug=unit.slug, completed_at=cutoff, rom_count=1,
+                    snapshot_json=json.dumps([{"id": rom_id, "name": "Game", "updated_at": cutoff}]),
+                    snapshot_since=cutoff,
+                ))
+        fake_romm_api.list_roms_for_platforms = MagicMock()
+        fake_romm_api.list_platforms_rom_ids = MagicMock(return_value={"rom_id_index": ids, "total": 20})
+        fake_romm_api.list_roms_for_platforms_updated_after = MagicMock(return_value={"items": [], "total": 0})
+        fake_romm_api.list_platform_rom_ids = MagicMock()
+        fake_romm_api.list_roms_updated_after = MagicMock()
+
+        fetcher = plugin._sync_service._fetcher
+        await fetcher.prime_platform_batches(units)
+        for unit, rom_id in zip(units, ids, strict=True):
+            rows, skipped = await fetcher.fetch_platform_unit(unit)
+            assert skipped and [row["id"] for row in rows] == [rom_id]
+        fake_romm_api.list_platforms_rom_ids.assert_called_once_with(list(range(1, 21)))
+        fake_romm_api.list_roms_for_platforms_updated_after.assert_called_once_with(
+            list(range(1, 21)), cutoff, LIST_PAGE_SIZE, 0
+        )
+        fake_romm_api.list_platform_rom_ids.assert_not_called()
+        fake_romm_api.list_roms_updated_after.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_verified_unchanged_apply_advances_only_the_delta_watermark(self, plugin, fake_romm_api):
+        import json
+        from datetime import datetime, timedelta
+
+        from domain.platform_sync_state import PlatformSyncState
+
+        _use_fake_romm(plugin, fake_romm_api)
+        cutoff = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+        snapshot = json.dumps([{"id": 10, "name": "A", "updated_at": cutoff}])
+        _seed_rom_row(plugin, 10, app_id=1010, platform_slug="gba", name="A")
+        with plugin._uow:
+            plugin._uow.platform_sync_state.save(PlatformSyncState(
+                platform_slug="gba", completed_at=cutoff, rom_count=1,
+                snapshot_json=snapshot, snapshot_since=cutoff,
+            ))
+        fake_romm_api.list_platform_rom_ids = MagicMock(return_value={"rom_id_index": [10], "total": 1})
+        fake_romm_api.list_roms_updated_after = MagicMock(return_value={"items": [], "total": 0})
+        unit = WorkUnit(type="platform", id=1, name="GBA", slug="gba", rom_count=1)
+        fetcher = plugin._sync_service._fetcher
+
+        # The read-only preview must not advance the durable watermark.
+        _, skipped = await fetcher.fetch_platform_unit(unit)
+        assert skipped
+        with plugin._uow:
+            assert plugin._uow.platform_sync_state.get("gba").snapshot_since == cutoff
+
+        plugin._sync_service._box.sync_state = SyncState.RUNNING
+        await plugin._sync_service._orchestrator._sync_one_unit(
+            unit, unit_index=0, total_units=1, synced_rom_ids=set(),
+            collection_memberships={}, platform_rom_ids=set(),
+        )
+        with plugin._uow:
+            stamp = plugin._uow.platform_sync_state.get("gba")
+            assert stamp.snapshot_since > cutoff
+            assert stamp.completed_at == cutoff
+            assert stamp.snapshot_json == snapshot
+
     """Per-unit platform ROM fetch with incremental-skip path."""
 
     @pytest.mark.asyncio

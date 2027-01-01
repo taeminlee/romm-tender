@@ -74,15 +74,13 @@ COVER_TRANSIENT_KB = 1_000
 # they are not projected at all.
 UPDATE_TOUCH_KB = 1_000
 
-# Worst-case RSS cost of applying one FULL apply chunk — 200 fresh creates, each
-# priced at the worst-case create rate PLUS its transient cover term. 200 is the
-# apply chunk size (``_APPLY_CHUNK_SIZE`` in the sync orchestrator), kept as a literal
-# here so the domain kernel stays service-free. This is the predictive gate's own
-# per-chunk projection for a maxed chunk of cover-applying creates, reused by
-# ``resume_would_proceed`` to decide whether a paused run could resume and make at
-# least one chunk of forward progress — so it prices the same cover term the
-# steady-state chunk gate does, or a resume could promise progress the gate then denies.
-FULL_CHUNK_WORST_KB = 200 * (WORST_CASE_CREATE_KB + COVER_TRANSIENT_KB)
+# Limit each apply/ack cycle to 64 shortcuts so large imports sample
+# renderer memory more frequently and leave fewer uncommitted shortcuts.
+APPLY_CHUNK_SIZE = 64
+
+# Conservative worst-case cost includes the artwork IPC even when a large
+# import defers live artwork refresh to the next Steam restart.
+FULL_CHUNK_WORST_KB = APPLY_CHUNK_SIZE * (WORST_CASE_CREATE_KB + COVER_TRANSIENT_KB)
 
 # How many full worst-case chunks of headroom ``resume_would_proceed`` demands
 # below the effective ceiling before it announces a paused run as resumable.
@@ -90,10 +88,10 @@ FULL_CHUNK_WORST_KB = 200 * (WORST_CASE_CREATE_KB + COVER_TRANSIENT_KB)
 # bar sits on the very RSS level every pause lands on and Steam's own small
 # frees flicker the verdict (observed on-device 2026-07-13: the paused banner
 # flipped to "memory is free again" at the pause level and hid the restart
-# button). Two chunks (≈1 GB below the ceiling, ≈1.2 GB bar) is in practice
-# reachable only through a real Steam restart — the state the flip exists to
-# detect.
-RESUME_HEADROOM_CHUNKS = 2
+# button). Six 64-item chunks restore roughly the original 1 GB headroom
+# requirement after reducing the chunk size, so a resume still has room for
+# sustained progress.
+RESUME_HEADROOM_CHUNKS = 6
 
 # Post-run advisory floor. A run that ends with RSS above this (≈1.8 GB) has
 # spent most of the session budget; the next large operation is likely to pause
@@ -104,8 +102,8 @@ POST_RUN_ADVISORY_KB = 1_800_000
 # RSS floor below which the chunk gate skips its GC-before-measure round-trip.
 # A raw reading (no GC) still holds transient garbage, so the true settled
 # resident value can only be LOWER than the raw one. Below this floor even the
-# most conservative check passes every threshold — 1.5 GB + 0.5 GB max chunk
-# worst-case = 2.0 < 2.2 GB ceiling, and 1.5 < 1.8 GB advisory — so a GC could
+# most conservative check passes every threshold — 1.5 GB + 0.16 GB max chunk
+# worst-case = 1.66 < 2.2 GB ceiling, and 1.5 < 1.8 GB advisory — so a GC could
 # not change any decision here. The gate therefore trusts the raw reading and
 # skips the ~5 s GC entirely, making small syncs pay zero GC cost. Only when the
 # raw reading is at/above this floor is the GC worth its round-trip to settle the

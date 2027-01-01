@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any
 
 from domain.collection_sync_state import CollectionSyncState
 from domain.platform_sync_state import PlatformSyncState
-from domain.session_budget import CLIFF_KB, EFFECTIVE_CEILING_KB
+from domain.session_budget import APPLY_CHUNK_SIZE, CLIFF_KB, EFFECTIVE_CEILING_KB, GC_SKIP_BELOW_KB
 from domain.sync_chunking import build_unit_chunks, wire_shortcuts
 
 if TYPE_CHECKING:
@@ -67,7 +67,7 @@ _UNIT_WAIT_POLL_SEC = 1.0
 # durably before the next, so a mid-unit CEF crash forfeits only the in-flight
 # chunk. A chunk may overflow this to keep a sibling group whole (see
 # :func:`domain.sync_chunking.build_unit_chunks`).
-_APPLY_CHUNK_SIZE = 200
+_APPLY_CHUNK_SIZE = APPLY_CHUNK_SIZE
 
 
 @dataclass(frozen=True)
@@ -219,8 +219,16 @@ class ChunkDispatcher:
             # the budget headroom left after this chunk's own projected cost — the
             # refreshes must never be the reason a run pauses, so they degrade to
             # fewer in-session tile refreshes instead (grid files already updated).
+            # Large imports can write the grid files directly at commit.
+            # Avoid decoding and copying hundreds of covers through Steam's
+            # renderer; the grid becomes visible on the next client restart.
+            defer_cover_artwork = len(emitted) >= 100 or len(cover_refreshes or ()) >= 100 or (
+                rss_kb is not None and rss_kb >= GC_SKIP_BELOW_KB
+            )
+            if defer_cover_artwork and (creates or (chunk_index == 0 and cover_refreshes)):
+                box.deferred_cover_artwork = True
             chunk_cover_refreshes: list[dict[str, int]] = []
-            if chunk_index == 0 and cover_refreshes:
+            if chunk_index == 0 and cover_refreshes and not defer_cover_artwork:
                 chunk_cover_refreshes = self._session_budget.clip_cover_refreshes(
                     cover_refreshes, rss_kb=rss_kb, creates=creates, updates=updates, limit_kb=budget_limit_kb
                 )
@@ -263,6 +271,7 @@ class ChunkDispatcher:
                     # the frontend re-applies each via SetCustomArtworkForApp so
                     # the tile refreshes in-session. Non-empty only on chunk 0.
                     "cover_refreshes": chunk_cover_refreshes,
+                    "defer_cover_artwork": defer_cover_artwork,
                 },
             )
             # Count this emit so the session-budget gate exempts only the very

@@ -237,6 +237,7 @@ class LibrarySyncStateBox:
     # immediate no-progress pause loop. Incremented after each ``sync_apply_unit``
     # emit; reset at the start of each run (#1383).
     chunks_emitted_this_run: int = 0
+    deferred_cover_artwork: bool = False
     # Distinct terminal reason for a run stopped early on purpose, when the stop
     # was a deliberate session-budget pause rather than a heartbeat timeout. Set
     # by the gate alongside ``run_paused`` (never ``run_interrupted``); ``None``

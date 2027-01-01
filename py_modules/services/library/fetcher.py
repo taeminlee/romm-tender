@@ -138,7 +138,7 @@ class LibraryFetcher:
         self._uow_factory = config.uow_factory
         self._sync_state = config.sync_state_box
         self._bulk_platform_rows: dict[str, tuple[list[dict[str, Any]], str]] = {}
-        self._prefetched_deltas: dict[str, tuple[tuple[list[dict[str, Any]], bool] | None, str]] = {}
+        self._combined_platform_deltas: dict[str, tuple[tuple[list[int], list[dict[str, Any]]], str]] = {}
         self._emit_progress = config.emit_progress
 
     # ── Platform metadata callables ──────────────────────────────
@@ -1000,7 +1000,7 @@ class LibraryFetcher:
 
     def clear_platform_batches(self) -> None:
         self._bulk_platform_rows.clear()
-        self._prefetched_deltas.clear()
+        self._combined_platform_deltas.clear()
 
     async def prime_platform_batches(self, units: list[WorkUnit]) -> None:
         """Batch cold platform metadata into shared pages, with exact count validation."""
@@ -1033,7 +1033,10 @@ class LibraryFetcher:
         if len(batch) > 1:
             batches.append(batch)
 
-        total = sum(len(batch) for batch in batches) + len(warm)
+        combined_supported = hasattr(self._romm_api, "list_platforms_rom_ids") and hasattr(
+            self._romm_api, "list_roms_for_platforms_updated_after"
+        )
+        total = sum(len(batch) for batch in batches) + (len(warm) if combined_supported else 0)
         completed = 0
 
         async def report():
@@ -1051,18 +1054,19 @@ class LibraryFetcher:
             completed += len(batch)
             await report()
 
-        # Warm platforms need two lightweight requests each. Report each
-        # completed platform as soon as it returns, including fallback checks.
-        async def prefetch(unit):
-            nonlocal completed
-            result = await self._fetch_platform_delta(unit)
-            self._prefetched_deltas[unit.slug] = (result, since)
-            completed += 1
-            await report()
-
-        for start in range(0, len(warm), 3):
-            self._check_cancelling()
-            await asyncio.gather(*(prefetch(unit) for unit in warm[start : start + 3]))
+        # Hold only the changed rows and lightweight IDs until each platform
+        # is applied. Reconstructing every warm platform here would retain
+        # the entire expanded library in memory for the duration of the run.
+        if combined_supported:
+            for start in range(0, len(warm), 32):
+                self._check_cancelling()
+                group = warm[start : start + 32]
+                combined = await self._fetch_combined_platform_deltas(group)
+                self._combined_platform_deltas.update(
+                    {slug: (delta, since) for slug, delta in combined.items()}
+                )
+                completed += len(group)
+                await report()
 
     async def _fetch_platform_batch(self, units: list[WorkUnit], since: str) -> None:
         if len(units) < 2:
@@ -1093,7 +1097,130 @@ class LibraryFetcher:
     def supports_platform_delta(self) -> bool:
         return hasattr(self._romm_api, "list_platform_rom_ids")
 
-    async def _fetch_platform_delta(self, unit: WorkUnit) -> tuple[list[dict[str, Any]], bool] | None:
+    async def _fetch_combined_platform_deltas(
+        self, units: list[WorkUnit]
+    ) -> dict[str, tuple[list[int], list[dict[str, Any]]]]:
+        """Read one live ID index and one paginated delta for completed platforms.
+
+        The oldest eligible checkpoint covers every platform in the request.
+        The current delta supplies platform membership for new/moved ROMs,
+        while the durable snapshots identify unchanged ROMs. Reconcile both
+        the union and each platform's live count before accepting the result.
+        """
+        try:
+            eligible_units = {}
+            membership = {}
+            checkpoints = []
+            with self._uow_factory() as uow:
+                for unit in units:
+                    stamp = uow.platform_sync_state.get(unit.slug)
+                    if not stamp or not stamp.snapshot_json or not stamp.snapshot_since:
+                        continue
+                    completed_at = datetime.fromisoformat(stamp.completed_at).astimezone(UTC)
+                    if datetime.now(UTC) - completed_at > timedelta(days=7):
+                        continue
+                    rows = json.loads(stamp.snapshot_json)
+                    rom_ids = {row["id"] for row in rows}
+                    if len(rows) != stamp.rom_count or len(rom_ids) != stamp.rom_count:
+                        continue
+                    if rom_ids.intersection(membership):
+                        return {}
+                    platform_id = int(unit.id)
+                    membership.update(dict.fromkeys(rom_ids, platform_id))
+                    eligible_units[platform_id] = unit
+                    checkpoints.append(datetime.fromisoformat(stamp.snapshot_since).astimezone(UTC))
+            if len(eligible_units) < 2:
+                return {}
+
+            platform_ids = list(eligible_units)
+            cutoff = min(checkpoints).isoformat()
+            index, page = await asyncio.gather(
+                self._loop.run_in_executor(None, self._romm_api.list_platforms_rom_ids, platform_ids),
+                self._loop.run_in_executor(
+                    None, self._romm_api.list_roms_for_platforms_updated_after, platform_ids, cutoff, LIST_PAGE_SIZE, 0
+                ),
+            )
+            ids = index["rom_id_index"]
+            live_ids = set(ids)
+            if len(ids) != len(live_ids) or len(ids) != index["total"] or len(ids) != sum(
+                unit.rom_count for unit in eligible_units.values()
+            ):
+                return {}
+
+            changed = list(page["items"])
+            total = page["total"]
+            while len(changed) < total:
+                self._check_cancelling()
+                await self._emit_progress(
+                    SyncStage.FETCHING,
+                    current=len(changed),
+                    total=total,
+                    message=f"Fetching changed ROM metadata ({len(changed)}/{total})",
+                )
+                page = await self._loop.run_in_executor(
+                    None, self._romm_api.list_roms_for_platforms_updated_after,
+                    platform_ids, cutoff, LIST_PAGE_SIZE, len(changed)
+                )
+                if not page["items"] or page["total"] != total:
+                    return {}
+                changed.extend(page["items"])
+            if len(changed) != total or len({row["id"] for row in changed}) != total:
+                return {}
+            if total:
+                await self._emit_progress(
+                    SyncStage.FETCHING,
+                    current=total,
+                    total=total,
+                    message=f"Fetching changed ROM metadata ({total}/{total})",
+                )
+
+            group_changes = {platform_id: [] for platform_id in platform_ids}
+            for row in changed:
+                rom_id, platform_id = row["id"], row["platform_id"]
+                if rom_id not in live_ids or platform_id not in eligible_units:
+                    return {}
+                membership[rom_id] = platform_id
+                group_changes[platform_id].append(row)
+
+            # The ID inventory can expose records missed by the time filter
+            # (for example a ROM imported with an older update timestamp).
+            missing = sorted(live_ids - membership.keys())
+            for start in range(0, len(missing), LIST_PAGE_SIZE):
+                self._check_cancelling()
+                batch = missing[start : start + LIST_PAGE_SIZE]
+                response = await self._loop.run_in_executor(None, self._romm_api.list_roms_by_ids, batch)
+                rows = response["items"]
+                if len(rows) != len(batch) or {row["id"] for row in rows} != set(batch):
+                    return {}
+                for row in rows:
+                    platform_id = row["platform_id"]
+                    if platform_id not in eligible_units:
+                        return {}
+                    membership[row["id"]] = platform_id
+                    group_changes[platform_id].append(row)
+
+            group_ids = {platform_id: [] for platform_id in platform_ids}
+            for rom_id in ids:
+                group_ids[membership[rom_id]].append(rom_id)
+            if any(len(group_ids[platform_id]) != unit.rom_count for platform_id, unit in eligible_units.items()):
+                return {}
+            self._logger.info(
+                "Combined platform delta: %d platforms, %d changed ROMs, %d live IDs",
+                len(eligible_units), len(changed) + len(missing), len(ids),
+            )
+            return {
+                unit.slug: (group_ids[platform_id], group_changes[platform_id])
+                for platform_id, unit in eligible_units.items()
+            }
+        except SyncCancelled:
+            raise
+        except Exception as exc:
+            self._logger.info(f"Combined platform delta unavailable: {exc}")
+            return {}
+
+    async def _fetch_platform_delta(
+        self, unit: WorkUnit, *, prefetched: tuple[list[int], list[dict[str, Any]]] | None = None
+    ) -> tuple[list[dict[str, Any]], bool] | None:
         with self._uow_factory() as uow:
             stamp = uow.platform_sync_state.get(unit.slug)
         if not stamp or not stamp.snapshot_json or not stamp.snapshot_since:
@@ -1107,32 +1234,40 @@ class LibraryFetcher:
                 return None
             if datetime.now(UTC) - datetime.fromisoformat(stamp.completed_at).astimezone(UTC) > timedelta(days=7):
                 return None
-            index, page = await asyncio.gather(
-                self._loop.run_in_executor(None, self._romm_api.list_platform_rom_ids, int(unit.id)),
-                self._loop.run_in_executor(
-                    None, self._romm_api.list_roms_updated_after, int(unit.id), stamp.snapshot_since, LIST_PAGE_SIZE, 0
-                ),
-            )
-            ids = index["rom_id_index"]
-            if len(ids) != len(set(ids)) or len(ids) != index["total"] or len(ids) != unit.rom_count:
-                return None
-            changed = list(page["items"])
-            total = page["total"]
-            while len(changed) < total:
-                self._check_cancelling()
-                page = await self._loop.run_in_executor(
-                    None,
-                    self._romm_api.list_roms_updated_after,
-                    int(unit.id),
-                    stamp.snapshot_since,
-                    LIST_PAGE_SIZE,
-                    len(changed),
+            if prefetched is not None:
+                ids, changed = prefetched
+            else:
+                index, page = await asyncio.gather(
+                    self._loop.run_in_executor(None, self._romm_api.list_platform_rom_ids, int(unit.id)),
+                    self._loop.run_in_executor(
+                        None,
+                        self._romm_api.list_roms_updated_after,
+                        int(unit.id),
+                        stamp.snapshot_since,
+                        LIST_PAGE_SIZE,
+                        0,
+                    ),
                 )
-                if not page["items"]:
+                ids = index["rom_id_index"]
+                if len(ids) != len(set(ids)) or len(ids) != index["total"] or len(ids) != unit.rom_count:
                     return None
-                changed.extend(page["items"])
-            if len(changed) != total or len({row["id"] for row in changed}) != total:
-                return None
+                changed = list(page["items"])
+                total = page["total"]
+                while len(changed) < total:
+                    self._check_cancelling()
+                    page = await self._loop.run_in_executor(
+                        None,
+                        self._romm_api.list_roms_updated_after,
+                        int(unit.id),
+                        stamp.snapshot_since,
+                        LIST_PAGE_SIZE,
+                        len(changed),
+                    )
+                    if not page["items"]:
+                        return None
+                    changed.extend(page["items"])
+                if len(changed) != total or len({row["id"] for row in changed}) != total:
+                    return None
             live_ids = set(ids)
             if any(row["id"] not in live_ids for row in changed):
                 return None
@@ -1170,7 +1305,8 @@ class LibraryFetcher:
             return None
 
     async def fetch_platform_unit(
-        self, unit: WorkUnit, *, progress_step: int = 0, progress_total_steps: int = 0
+        self, unit: WorkUnit, *, progress_step: int = 0, progress_total_steps: int = 0,
+        record_verified_checkpoint: bool = False,
     ) -> tuple[list[dict[str, Any]], bool]:
         """Fetch ROMs for a single platform unit.
 
@@ -1205,13 +1341,14 @@ class LibraryFetcher:
         fetch_since = (datetime.now(UTC) - timedelta(seconds=5)).isoformat()
         self._sync_state.platform_fetch_since.pop(unit.slug, None)
         if self.supports_platform_delta():
-            prefetched = self._prefetched_deltas.pop(unit.slug, None)
+            prefetched = self._combined_platform_deltas.pop(unit.slug, None)
             if prefetched is not None:
-                delta, fetch_since = prefetched
+                combined, fetch_since = prefetched
+                delta = await self._fetch_platform_delta(unit, prefetched=combined)
             else:
                 delta = await self._fetch_platform_delta(unit)
             if delta is not None:
-                if not delta[1]:
+                if not delta[1] or record_verified_checkpoint:
                     self._sync_state.platform_fetch_since[unit.slug] = fetch_since
                 return delta
         else:

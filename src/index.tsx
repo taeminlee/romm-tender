@@ -209,7 +209,13 @@ const QAMPanel: FC = () => {
  * finished sync run from the run outcome and the true created/removed delta.
  */
 function buildSyncCompleteToast(
-  data: { interrupt_reason?: string; interrupted?: boolean; cancelled?: boolean; restart_recommended?: boolean },
+  data: {
+    interrupt_reason?: string;
+    interrupted?: boolean;
+    cancelled?: boolean;
+    restart_recommended?: boolean;
+    deferred_cover_artwork?: boolean;
+  },
   delta: { added: number; removed: number },
 ): { body: string; duration?: number } {
   // Report the TRUE delta, not the total processed set. The library applies
@@ -246,7 +252,9 @@ function buildSyncCompleteToast(
     return { body: summary ? `Sync cancelled — ${summary} so far.` : "Sync cancelled." };
   }
   let body = summary ? `Sync complete — ${summary}.` : "Library up to date.";
-  if (data.restart_recommended) {
+  if (data.deferred_cover_artwork) {
+    body += " Restart Steam to display refreshed covers.";
+  } else if (data.restart_recommended) {
     body += " Steam restart recommended before further large operations.";
   }
   return { body };
@@ -610,6 +618,7 @@ export default definePlugin(() => {
      * "restart Steam" nudge to the completion toast (#1383).
      */
     restart_recommended?: boolean;
+    deferred_cover_artwork?: boolean;
     prune_lease_token?: string;
   }) => {
     const syncAdmission = capturePruneLeaseAdmission();

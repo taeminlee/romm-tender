@@ -318,9 +318,9 @@ class TestCoverRefreshPass:
         assert events[1]["cover_refreshes"] == []
 
     @pytest.mark.asyncio
-    async def test_headroom_clips_refresh_list_before_emit(self, plugin, fake_romm_api):
-        # A live RSS reading leaves headroom for exactly ONE transient cover after
-        # the (empty) chunk's own cost: two refreshes clip to one — never a pause.
+    async def test_high_memory_defers_live_refresh_without_losing_grid_artwork(self, plugin, fake_romm_api):
+        # Close to the renderer cliff, persist both covers to disk and skip
+        # the live Steam image refresh so neither cover can increase RSS.
         from domain.session_budget import CLIFF_KB, COVER_TRANSIENT_KB
 
         self._apply_setup(plugin, fake_romm_api)
@@ -349,9 +349,13 @@ class TestCoverRefreshPass:
 
         events = self._apply_unit_events()
         assert len(events) == 1, "the refreshes must never pause the run"
-        assert events[0]["cover_refreshes"] == [{"rom_id": 1, "app_id": 1001}], "clipped to the headroom allowance"
-        # Both grid-side caches were still refreshed backend-side; only the
-        # in-session tile push was clipped.
+        assert events[0]["defer_cover_artwork"] is True
+        assert events[0]["cover_refreshes"] == []
+        import decky
+
+        completion = [call[0][1] for call in decky.emit.call_args_list if call[0][0] == "sync_complete"]
+        assert completion[-1]["deferred_cover_artwork"] is True
+        # Both grid-side caches were still refreshed backend-side.
         with plugin._uow as uow:
             assert uow.roms.get(1).cover_source == "/a.png?ts=2026-07-11 12:00:00"
             assert uow.roms.get(2).cover_source == "/b.png?ts=2026-07-11 12:00:00"

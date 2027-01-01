@@ -525,6 +525,8 @@ export interface SyncApplyUnitData {
    * session-budget headroom backend-side; empty/absent on later chunks.
    */
   cover_refreshes?: { rom_id: number; app_id: number }[];
+  /** Grid artwork is written by the backend; skip live Steam artwork IPC. */
+  defer_cover_artwork?: boolean;
 }
 
 export interface SyncStaleData {

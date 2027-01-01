@@ -151,9 +151,21 @@ class RommApiAdapter:
         )
 
     def list_platform_rom_ids(self, platform_id: int) -> dict[str, Any]:
+        return self.list_platforms_rom_ids([platform_id])
+
+    def list_platforms_rom_ids(self, platform_ids: list[int]) -> dict[str, Any]:
+        query = urllib.parse.urlencode({"platform_ids": platform_ids}, doseq=True)
         return self._client.request(
-            f"/api/roms?platform_ids={platform_id}&limit=1&with_rom_id_index=true"
+            f"/api/roms?{query}&limit=1&with_rom_id_index=true"
             "&with_char_index=false&with_filter_values=false&with_provider_metadata=false&with_total=false"
+        )
+
+    def list_roms_for_platforms_updated_after(
+        self, platform_ids: list[int], updated_after: str, limit: int, offset: int
+    ) -> dict[str, Any]:
+        query = urllib.parse.urlencode({"platform_ids": platform_ids, "updated_after": updated_after}, doseq=True)
+        return self._client.request(
+            f"/api/roms?{query}&limit={limit}&offset={offset}{_LIST_AGGREGATIONS_DISABLED}"
         )
 
     def list_collection_rom_ids(self, collection_id: str, kind: str) -> dict[str, Any]:
@@ -177,11 +189,7 @@ class RommApiAdapter:
         limit: int = 1,
         offset: int = 0,
     ) -> dict[str, Any]:
-        quoted_after = urllib.parse.quote(updated_after)
-        return self._client.request(
-            f"/api/roms?platform_ids={platform_id}&limit={limit}&offset={offset}"
-            f"&updated_after={quoted_after}{_LIST_AGGREGATIONS_DISABLED}"
-        )
+        return self.list_roms_for_platforms_updated_after([platform_id], updated_after, limit, offset)
 
     def download_rom_content(
         self,

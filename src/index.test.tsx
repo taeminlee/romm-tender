@@ -1559,6 +1559,7 @@ describe("index.tsx — sync_complete toast shows the true delta (#744)", () => 
     interrupted?: boolean;
     interrupt_reason?: string;
     restart_recommended?: boolean;
+    deferred_cover_artwork?: boolean;
   };
 
   function lastToastBody(): string | undefined {
@@ -1864,6 +1865,24 @@ describe("index.tsx — sync_complete toast shows the true delta (#744)", () => 
     expect(lastToastBody()).toBe(
       "Sync paused: Steam's memory is nearly full. Restart Steam when convenient, then sync again to continue.",
     );
+    plugin.onDismount();
+  });
+
+  it("announces when bulk cover artwork will appear after Steam restarts", async () => {
+    const plugin = pluginFactory();
+    act(() => {
+      emitDeckyEvent<[SyncPlanData]>("sync_plan", { run_id: "run-1", units: [], total_units: 1, total_roms: 1 });
+    });
+    recordSyncCreated(100);
+    act(() => {
+      emitDeckyEvent<[SyncCompletePayload]>("sync_complete", {
+        platform_app_ids: {},
+        total_games: 1,
+        deferred_cover_artwork: true,
+      });
+    });
+    await flush();
+    expect(lastToastBody()).toBe("Sync complete — 1 added. Restart Steam to display refreshed covers.");
     plugin.onDismount();
   });
 

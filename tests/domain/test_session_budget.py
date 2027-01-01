@@ -228,10 +228,10 @@ def test_post_run_advisory_above_threshold_is_true() -> None:
 
 
 def test_full_chunk_worst_is_chunk_size_times_create_plus_cover_rate() -> None:
-    # A full chunk is 200 cover-applying creates, each priced create + cover — so
+    # A full chunk is 64 cover-applying creates, each priced create + cover — so
     # ``resume_would_proceed`` promises only progress the steady-state chunk gate
     # (which prices the same cover term) would actually make.
-    assert FULL_CHUNK_WORST_KB == 200 * (WORST_CASE_CREATE_KB + COVER_TRANSIENT_KB)  # 500_000
+    assert FULL_CHUNK_WORST_KB == 64 * (WORST_CASE_CREATE_KB + COVER_TRANSIENT_KB)
 
 
 def test_resume_ready_just_below_the_headroom_bar() -> None:

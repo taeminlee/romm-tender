@@ -36,7 +36,7 @@ interrupted apply leaves only already-committed units' metadata.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from domain.cover_refresh import count_cover_refreshes
@@ -685,6 +685,7 @@ class SyncOrchestrator:
         # latch is re-armed by the baseline stamp below, in the module that sets it.
         box.run_paused = False
         box.chunks_emitted_this_run = 0
+        box.deferred_cover_artwork = False
         box.interrupt_reason = None
         # Run-scoped progress counters for the paused banner's "X of Y games done"
         # (#1383). The total is stamped at plan time below; the done count grows with
@@ -986,6 +987,14 @@ class SyncOrchestrator:
         # no-op two-phase commit. Force Full Sync clears ``last_sync``
         # upstream, so ``skipped`` is always False on forced runs.
         if skipped:
+            # A successful apply-side delta check verified the durable snapshot
+            # without changing any Steam shortcut. Advance only the query
+            # watermark; keep the full-sync stamp and generation intact.
+            if unit.type == "platform" and (since := box.platform_fetch_since.get(unit.slug)):
+                with self._uow_factory() as uow:
+                    stamp = uow.platform_sync_state.get(unit.slug)
+                    if stamp and stamp.snapshot_json and stamp.snapshot_since:
+                        uow.platform_sync_state.save(replace(stamp, snapshot_since=since))
             self._logger.info(f"Per-unit apply skipped: {unit.name} ({len(unit_roms)} ROMs unchanged)")
             # A wholesale-skipped unit's ROMs are already correct in Steam, so they
             # count toward the run's done total — the resume of a paused run skips
@@ -1156,7 +1165,10 @@ class SyncOrchestrator:
         position into the fetcher's per-page ``fetching`` frames.
         """
         unit_roms, skipped = await self._fetcher.fetch_platform_unit(
-            unit, progress_step=progress_step, progress_total_steps=progress_total_steps
+            unit,
+            progress_step=progress_step,
+            progress_total_steps=progress_total_steps,
+            record_verified_checkpoint=True,
         )
         platform_rom_ids.update(r["id"] for r in unit_roms)
         synced_rom_ids.update(r["id"] for r in unit_roms)

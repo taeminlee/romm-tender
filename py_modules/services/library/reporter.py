@@ -428,8 +428,11 @@ class SyncReporter:
                 complete_payload["interrupted"] = True
             if interrupt_reason:
                 complete_payload["interrupt_reason"] = interrupt_reason
-        elif restart_recommended:
-            complete_payload["restart_recommended"] = True
+        else:
+            if restart_recommended:
+                complete_payload["restart_recommended"] = True
+            if self._sync_state.deferred_cover_artwork:
+                complete_payload["deferred_cover_artwork"] = True
         await self._emit("sync_complete", complete_payload)
 
         if cancelled:

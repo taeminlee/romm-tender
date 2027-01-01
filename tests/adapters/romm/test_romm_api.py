@@ -545,6 +545,20 @@ class TestListRomsUpdatedAfter:
         assert "with_char_index=false" in url
         assert "with_filter_values=false" in url
 
+    def test_combined_platforms_use_shared_date_filter_and_index(self):
+        api, client = _make_api()
+        api.list_roms_for_platforms_updated_after([5, 8], "2024-01-15T10:30:00+00:00", 500, 500)
+        url = client.request.call_args[0][0]
+        assert "platform_ids=5&platform_ids=8" in url
+        assert "updated_after=2024-01-15T10%3A30%3A00%2B00%3A00" in url
+        assert "limit=500&offset=500" in url
+        assert "with_rom_id_index=false" in url
+        api.list_platforms_rom_ids([5, 8])
+        url = client.request.call_args[0][0]
+        assert "platform_ids=5&platform_ids=8" in url
+        assert "with_rom_id_index=true" in url
+        assert "with_provider_metadata=false" in url
+
     def test_includes_pagination(self):
         api, client = _make_api()
         client.request.return_value = {"items": [], "total": 0}

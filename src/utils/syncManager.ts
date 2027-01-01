@@ -372,7 +372,7 @@ async function processUnitShortcuts(
           // shortcut keeps its existing grid file (cover refresh on change is
           // #1386). Awaited so covers stay one-per-item under the 50ms pacing;
           // fail-soft.
-          if (created) await applyCoverArtwork(appId, item.rom_id);
+          if (created && !data.defer_cover_artwork) await applyCoverArtwork(appId, item.rom_id);
         }
       } catch (e) {
         logError(`Per-unit: failed to process shortcut for rom ${item.rom_id}: ${e}`);
@@ -512,7 +512,7 @@ export function initUnitSyncManager(): ReturnType<typeof addEventListener> {
       // (#1386) — budget-clipped backend-side, non-empty only on chunk 0.
       // Processed before the ack so the backend's per-unit wait (heartbeat-fed)
       // covers this work; a cancel observed above skips it entirely.
-      if (!isCancelRequested() && data.cover_refreshes?.length) {
+      if (!isCancelRequested() && !data.defer_cover_artwork && data.cover_refreshes?.length) {
         await processCoverRefreshes(data);
       }
 

@@ -837,6 +837,24 @@ describe("syncManager — applies cover artwork to created shortcuts via the API
     expect(setCustomArtwork).toHaveBeenCalledWith(6000, "COVERPNG", "png", 0);
   });
 
+  it("defers Steam artwork IPC while still acknowledging new shortcuts", async () => {
+    getExistingRomMShortcuts.mockResolvedValue(new Map<number, number>());
+    addShortcut.mockResolvedValue(6000);
+    const data = chunkOf([sc(42)], "run-deferred-cover");
+    data.defer_cover_artwork = true;
+    data.cover_refreshes = [{ rom_id: 77, app_id: 5077 }];
+
+    initUnitSyncManager();
+    await act(async () => {
+      emitDeckyEvent<[SyncApplyUnitData]>("sync_apply_unit", data);
+      await flush(120);
+    });
+
+    expect(vi.mocked(backend.getArtworkBase64)).not.toHaveBeenCalled();
+    expect(setCustomArtwork).not.toHaveBeenCalled();
+    expect(vi.mocked(backend.reportUnitResults)).toHaveBeenCalledWith({ "42": 6000 }, "run-deferred-cover", 1, 0);
+  });
+
   it("does NOT apply a cover on the update path (existing shortcut)", async () => {
     getExistingRomMShortcuts.mockResolvedValue(new Map<number, number>([[42, 5000]]));
     vi.mocked(backend.getArtworkBase64).mockResolvedValue({ base64: "COVERPNG" });
