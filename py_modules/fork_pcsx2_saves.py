@@ -23,6 +23,11 @@ its serial (``FolderMemoryCard::AddFolder`` filter). So:
 Serials are cached per ROM file (path, size, mtime) in ``<data root>/.tender-ps2-serials.json``,
 because a CHD's map has to be decoded to read one. State and backups live in the PCSX2 data root
 (the folder holding ``inis/``), never inside the memory card folder.
+
+Since 0.33.2-msu50 the same save also reaches PCSX2's RetroArch core (LRPS2), which only reads a
+card image: :func:`sync_core_card` keeps the core's ``Mcd001.ps2`` and the folder card the same
+(``fork_ps2_card``). The folder card stays the one that syncs. :func:`adopt_file_card` brings a
+game's saves over from the image :func:`ensure_folder_card` left behind.
 """
 
 from __future__ import annotations
@@ -35,6 +40,7 @@ from typing import Any
 
 import fork_dirsaves as ds
 import fork_disc_id
+import fork_ps2_card
 
 EMULATOR = "pcsx2-folder"
 SUPERBLOCK = "_pcsx2_superblock"
@@ -202,3 +208,42 @@ def after_exit(data_root: str, serial: str, rom_id: int, romm_api: Any, logger: 
     if bad:
         return {"uploaded": False, "reason": bad}
     return ds.after_exit(unit_for(data_root, serial), rom_id, romm_api, logger)
+
+
+def sync_core_card(
+    data_root: str, serial: str, core: tuple[str, str | None] | None, logger: Any = None
+) -> dict[str, Any]:
+    """Make the game's saves the same in the folder card and in the RetroArch core's card image.
+
+    Never raises for a card that cannot be read or is full: that is logged and both stay as they were.
+    """
+    image = core[1] if core else None
+    bad = "no_card_path" if not image else _check(data_root, serial)
+    if bad or not image:
+        r: dict[str, Any] = {"direction": None, "reason": bad}
+    else:
+        try:
+            r = fork_ps2_card.reconcile(card_path(data_root), image, serial, data_root)
+        except (fork_ps2_card.CardError, OSError) as e:
+            r = {"direction": None, "reason": f"{type(e).__name__}: {e}"}
+    if logger:
+        (logger.info if r["direction"] else logger.warning)(f"PS2 card image for {serial} ({image}): {r}")
+    return r
+
+
+def _left_behind(card: str) -> str | None:
+    """The image :func:`ensure_folder_card` made ``card`` beside, when ``card`` has such a name."""
+    m = re.fullmatch(r"(.+)-folder\d*(\.[^.]*)", os.path.basename(card))
+    return os.path.join(os.path.dirname(card), m.group(1) + m.group(2)) if m else None
+
+
+def adopt_file_card(data_root: str, serial: str, logger: Any = None) -> None:
+    old = _left_behind(card_path(data_root))
+    if not old or _check(data_root, serial):
+        return
+    try:
+        r = fork_ps2_card.adopt_file_card(card_path(data_root), old, serial, data_root)
+    except (fork_ps2_card.CardError, OSError) as e:
+        r = {"adopted": 0, "reason": f"{type(e).__name__}: {e}"}
+    if r and logger:
+        logger.info(f"PS2 saves of {serial} from the previous card {old}: {r}")

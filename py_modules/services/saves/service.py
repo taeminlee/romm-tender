@@ -18,17 +18,18 @@ import urllib.parse
 from typing import TYPE_CHECKING, Any
 
 import fork_autostates
-import fork_live_sram
 import fork_azahar_saves
 import fork_dolphin_saves
 import fork_eden
 import fork_eden_saves
 import fork_game_config
+import fork_live_sram
 import fork_np2kai_core
 import fork_pc98_live
 import fork_pc98_offline
 import fork_pc98_saves
 import fork_pcsx2_saves
+import fork_ps2_card
 import fork_ra_host
 import fork_ryubing
 import fork_states
@@ -364,6 +365,7 @@ class SaveService:
 
     async def prepare_local_launch(self, rom_id: int) -> dict[str, Any]:
         """Local-only setup, including launches that skip the online preflight."""
+        await self._fork_dir_saves(rom_id, "card")
         await self._fork_pc98_live(rom_id, start=True, cached_only=True)
         await self._fork_auto_states(rom_id)
         return {"success": True}
@@ -570,6 +572,10 @@ class SaveService:
             core = None
             if install.system == "n3ds":  # msu34: Azahar's RetroArch core keeps the SD card under the RA save dir
                 core = await asyncio.to_thread(self._fork_n3ds_core, int(rom_id))
+            elif install.system == "ps2":  # msu50: PCSX2's RetroArch core only reads a memory card image
+                core = await asyncio.to_thread(self._fork_ps2_core, int(rom_id))
+            if phase == "card" and (install.system != "ps2" or core is None):
+                return
             r = await asyncio.to_thread(
                 fork_dir_saves_step,
                 home,
@@ -596,6 +602,29 @@ class SaveService:
             return None
         info = self._rom_info.get_rom_save_info(rom_id) or {}
         return (str(core_so), info.get("saves_dir"))
+
+    def _fork_ps2_core(self, rom_id: int) -> tuple[str, str | None] | None:
+        """Fork addition (msu50): ``(core, slot 1 card image)`` when this PS2 game launches in LRPS2.
+
+        ``None`` for standalone PCSX2 and for other cores. The path is the save answer's: the shared
+        ``Mcd001.ps2``, or ``<rom>.ps2`` when the core's "Shared Memory Cards" option is off. The
+        answer names nothing for a core build it has not audited; the core's own rule is used then.
+        """
+        core_so, _label = self._config.active_core.active_core_for_rom(rom_id)
+        if not core_so or os.path.basename(core_so).removesuffix(".so") != fork_ps2_card.LIBRETRO_CORE:
+            return None
+        cards = [c for c in self._rom_info.save_answer(rom_id).components if c.role == "memory-card"]
+        slot1 = next((c for c in cards if c.name == "Mcd001.ps2"), cards[0] if cards else None)
+        if slot1:
+            return (str(core_so), os.path.join(slot1.directory, slot1.name))
+        info = self._rom_info.get_rom_save_info(rom_id) or {}
+        image = fork_ps2_card.core_image_path(
+            os.path.join(fork_eden._home or "", *_RD, "config", "retroarch"),
+            self._config.retrodeck_paths.bios_path(),
+            info.get("saves_dir"),
+            info.get("file_path"),
+        )
+        return (str(core_so), image)
 
     async def _fork_game_config(self, rom_id: int) -> None:
         """Fork addition (msu28): put the server's per-game emulator settings in place; never raises."""
@@ -1161,6 +1190,10 @@ def fork_dir_saves_step(
     RetroArch core instead of the standalone emulator. Azahar's core (``azahar_libretro``) keeps
     its SD card in ``<save dir>/Azahar/sdmc`` and is synced in the same zip as standalone Azahar;
     other 3DS cores are left alone.
+
+    ``core`` (msu50, PS2): ``(pcsx2_libretro, its memory card image)``. The folder card stays the one
+    that syncs with RomM; ``fork_ps2_card`` keeps the core's image the same: from the image after the
+    game (before the upload), into the image in the ``card`` phase, the last local step before launch.
     """
     rd = os.path.join(home, *_RD)
     before = phase == "before"
@@ -1218,12 +1251,19 @@ def fork_dir_saves_step(
         root = os.path.join(rd, "config", "PCSX2")
         if not os.path.isfile(fork_pcsx2_saves.ini_path(root)):
             return {"reason": "no_pcsx2_config"}
-        card = fork_pcsx2_saves.ensure_folder_card(root) if before else None
+        card = None if phase == "after" else fork_pcsx2_saves.ensure_folder_card(root)
         key, why = fork_pcsx2_saves.game_key_detail(file_path, root)
         if not key:
             return {"reason": "no_serial", "detail": why, "card": card}
+        if phase == "card":
+            fork_pcsx2_saves.adopt_file_card(root, key, logger)
+            return dict(fork_pcsx2_saves.sync_core_card(root, key, core, logger), key=key)
+        if not before and core is not None:
+            fork_pcsx2_saves.sync_core_card(root, key, core, logger)
         step = fork_pcsx2_saves.before_launch if before else fork_pcsx2_saves.after_exit
         r = step(root, key, rom_id, romm_api, logger)
+        if before:
+            fork_pcsx2_saves.adopt_file_card(root, key, logger)
         if card and card.get("changed"):
             r = dict(r, card=card)
     return dict(r, key=key)

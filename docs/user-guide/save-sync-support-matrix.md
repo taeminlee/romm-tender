@@ -31,6 +31,11 @@ and they mean different things:
 
 - **The emulator keeps one save card that all games share.** Standalone PCSX2 is the common case. Syncing it per game
   would copy other games' progress onto this one's record, so the plugin leaves it alone.
+  This fork carries PS2 saves another way: standalone PCSX2 gets a folder memory card, whose per-game folders sync with
+  RomM. LRPS2 (PCSX2 in RetroArch) cannot read a folder card, so the plugin copies this one game's saves between the
+  folder card and LRPS2's `Mcd001.ps2` before launch and after exit. Both emulators then continue the same save. If both
+  changed, the newer one is used and the other is kept in `.tender-card-backups` in PCSX2's config folder. Save
+  **states** are not shared between the two.
 - **The save is written inside the game file itself.** There is no separate file to carry.
 - **The emulator files saves under the game's own identity**, which the plugin cannot read yet — in the file name for
   Dreamcast, in the folder name for GameCube. Dreamcast, GameCube, Nintendo 3DS and Wii U are here.
