@@ -653,10 +653,15 @@ export const MainPage: FC<MainPageProps> = ({ onNavigate }) => {
               {...(slot.bar
                 ? {
                     description: (
-                      <ProgressBar
-                        indeterminate={run.coarseFraction === undefined}
-                        {...(run.coarseFraction !== undefined ? { nProgress: run.coarseFraction } : {})}
-                      />
+                      <>
+                        <ProgressBar
+                          indeterminate={run.coarseFraction === undefined}
+                          {...(run.coarseFraction !== undefined ? { nProgress: run.coarseFraction } : {})}
+                        />
+                        {run.stage === "fetching" && run.hasFineDetail && (
+                          <div style={{ fontSize: "12px", marginTop: "4px" }}>{run.fineDetailText}</div>
+                        )}
+                      </>
                     ),
                   }
                 : {})}

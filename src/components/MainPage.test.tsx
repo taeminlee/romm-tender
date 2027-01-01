@@ -1479,6 +1479,20 @@ describe("MainPage", () => {
       expect(within).toBeGreaterThan(FETCH_SHARE);
       const nProgress = Number(container.querySelector('[data-testid="progress-progress"]')?.textContent);
       expect(nProgress).toBeCloseTo(((1 + within) / 8) * 100, 5);
+      expect(container.textContent).toContain("Preparing covers for GBA (500/2000)");
+    });
+
+    it("shows metadata preparation before the sync plan arrives", async () => {
+      vi.mocked(backend.getSyncStatus).mockResolvedValue({
+        running: true,
+        stage: "fetching",
+        current: 2,
+        total: 10,
+        message: "Checking platform metadata (2/10 platforms)",
+      });
+      const { container } = render(<MainPage onNavigate={vi.fn()} />);
+      await flushAsync();
+      expect(container.textContent).toContain("Checking platform metadata (2/10 platforms)");
     });
 
     it("advances monotonically across a fetch → covers → apply frame sequence (#1407)", async () => {

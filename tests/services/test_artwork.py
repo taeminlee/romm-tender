@@ -1150,7 +1150,7 @@ class TestDownloadArtworkProgress:
             label="Game Boy Advance",
         )
 
-        assert [f["current"] for f in frames] == [1, *range(4, 121, 4)]
+        assert [f["current"] for f in frames] == [0, *range(4, 121, 4)]
         for f in frames:
             assert f["stage"] == "fetching"
             # The cover phase carries the ``covers`` sub-stage so the bar fills the
@@ -1159,7 +1159,7 @@ class TestDownloadArtworkProgress:
             assert f["total"] == 120
             assert f["step"] == 3
             assert f["total_steps"] == 9
-        assert frames[0]["message"] == "Preparing covers for Game Boy Advance (1/120)"
+        assert frames[0]["message"] == "Preparing covers for Game Boy Advance (0/120)"
         assert frames[-1]["message"] == "Preparing covers for Game Boy Advance (120/120)"
 
     @pytest.mark.asyncio
@@ -1185,6 +1185,36 @@ class TestDownloadArtworkProgress:
         assert romm_api.download_cover.call_count == 1
 
     @pytest.mark.asyncio
+    async def test_two_thumbnail_batches_overlap_and_report_completed_covers(
+        self, artwork_service, steam_config, file_store, romm_api, tmp_path
+    ):
+        import threading
+
+        steam_config.grid_dir.return_value = str(tmp_path / "grid")
+        romm_api.supports_cover_batch = True
+        barrier = threading.Barrier(2, timeout=3)
+        frames = []
+
+        def batch(requests):
+            barrier.wait()
+            for _, dest in requests.values():
+                file_store.files[dest] = b"batch bytes"
+            return set(requests)
+
+        async def record(stage, **kwargs):
+            frames.append(kwargs["current"])
+
+        romm_api.download_cover_batch.side_effect = batch
+        roms = [{"id": i, "name": f"G{i}", "path_cover_small": f"/c{i}.png"} for i in range(1, 33)]
+        result = await artwork_service.download_artwork(
+            roms, emit_progress=record, is_cancelling=_not_cancelling
+        )
+        assert len(result) == 32
+        assert romm_api.download_cover_batch.call_count == 2
+        romm_api.download_cover.assert_not_called()
+        assert frames == [0, *range(4, 33, 4)]
+
+    @pytest.mark.asyncio
     async def test_blank_label_falls_back_to_bare_message(
         self, artwork_service, steam_config, file_store, romm_api, tmp_path
     ):
@@ -1198,7 +1228,8 @@ class TestDownloadArtworkProgress:
         roms = [{"id": 1, "name": "Solo", "path_cover_large": "/c.png"}]
         await artwork_service.download_artwork(roms, emit_progress=record, is_cancelling=_not_cancelling)
 
-        assert frames[0]["message"] == "Preparing covers (1/1)"
+        assert frames[0]["message"] == "Preparing covers (0/1)"
+        assert frames[-1]["message"] == "Preparing covers (1/1)"
 
 
 # ── TestFinalizeCoverPath ─────────────────────────────────────────────────────

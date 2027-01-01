@@ -55,7 +55,12 @@ from domain.artwork_paths import (
     staging_filename,
     with_tmp_suffix,
 )
-from domain.cover_refresh import cover_ts_only_change, equivalent_cover_source, fresh_cover_source, scan_cover_refresh_candidates
+from domain.cover_refresh import (
+    cover_ts_only_change,
+    equivalent_cover_source,
+    fresh_cover_source,
+    scan_cover_refresh_candidates,
+)
 from domain.sync_stage import SyncStage
 from lib.errors import RommNotFoundError, classify_error
 from lib.list_result import ErrorCode
@@ -235,29 +240,32 @@ class ArtworkService:
             except Exception as e:
                 self._logger.warning(f"Failed to download artwork for {rom['name']}: {e}")
 
-        # At most four network transfers in flight. Frontend Steam artwork IPC
-        # remains sequential; downloaded covers live on disk.
-        async def progress(processed):
+        # Keep individual downloads bounded even when two thumbnail batches
+        # run concurrently. Batch responses are written to disk by the adapter.
+        download_slots = asyncio.Semaphore(4)
+        processed = 0
+
+        async def progress(completed):
             await emit_progress(
                 SyncStage.FETCHING,
-                current=processed,
+                current=completed,
                 total=total,
-                message=f"{cover_target} ({processed}/{total})",
+                message=f"{cover_target} ({completed}/{total})",
                 step=progress_step,
                 total_steps=progress_total_steps,
                 sub_stage="covers",
             )
 
         batch_available = getattr(self._romm_api, "supports_cover_batch", False) is True
-        # HB can return many authenticated thumbnails in one request. Ordinary
-        # RomM servers keep the individual-cover path if the extension is absent.
-        for start in range(0, total, 16):
+
+        async def fetch_individual(rom):
+            async with download_slots:
+                await fetch_cover(rom)
+
+        async def process_group(group):
+            nonlocal batch_available, processed
             if is_cancelling():
-                return cover_paths
-            if start == 0:
-                await progress(1)
-            completed = min(start + 16, total)
-            group = all_roms[start:completed]
+                return
             if batch_available:
                 requests = {}
                 for rom in group:
@@ -290,10 +298,24 @@ class ArtworkService:
                         batch_available = False
             for offset in range(0, len(group), _COVER_PROGRESS_INTERVAL):
                 if is_cancelling():
-                    return cover_paths
-                batch_end = offset + _COVER_PROGRESS_INTERVAL
-                await asyncio.gather(*(fetch_cover(rom) for rom in group[offset:batch_end] if rom["id"] not in cover_paths))
-                await progress(min(start + batch_end, completed))
+                    return
+                chunk = group[offset : offset + _COVER_PROGRESS_INTERVAL]
+                await asyncio.gather(*(fetch_individual(rom) for rom in chunk if rom["id"] not in cover_paths))
+                processed += len(chunk)
+                await progress(processed)
+
+        if total:
+            await progress(0)
+        start = 0
+        while start < total and not is_cancelling():
+            # Two independent HB batches overlap tunnel latency and thumbnail
+            # generation. Keep the ordinary RomM single-group path.
+            width = 32 if batch_available else 16
+            await asyncio.gather(*(
+                process_group(all_roms[offset:min(offset + 16, total)])
+                for offset in range(start, min(start + width, total), 16)
+            ))
+            start += width
 
         return cover_paths
 

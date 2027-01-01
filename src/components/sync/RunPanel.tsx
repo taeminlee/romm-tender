@@ -145,6 +145,9 @@ export const RunPanel: FC<{ state: SyncPageState }> = ({ state }) => {
         <div style={{ fontSize: SECONDARY_FONT, color: MUTED, paddingBottom: "4px" }} data-testid="run-stage">
           {run.stageLabel}
         </div>
+        {state.units.length > 0 && run.stage === "fetching" && run.hasFineDetail && (
+          <div style={{ fontSize: SECONDARY_FONT, color: MUTED, paddingBottom: "4px" }}>{run.fineDetailText}</div>
+        )}
         <ProgressBar
           indeterminate={run.coarseFraction === undefined}
           {...(run.coarseFraction !== undefined ? { nProgress: run.coarseFraction } : {})}

@@ -1018,26 +1018,51 @@ class LibraryFetcher:
         since = (datetime.now(UTC) - timedelta(seconds=5)).isoformat()
         # Bound resident metadata and the number of query parameters. Large platforms
         # keep their existing paginated path.
+        batches = []
         batch = []
         count = 0
         for unit in cold:
             if unit.rom_count > LIST_PAGE_SIZE:
                 continue
             if batch and count + unit.rom_count > LIST_PAGE_SIZE:
-                await self._fetch_platform_batch(batch, since)
+                if len(batch) > 1:
+                    batches.append(batch)
                 batch, count = [], 0
             batch.append(unit)
             count += unit.rom_count
-        if batch:
+        if len(batch) > 1:
+            batches.append(batch)
+
+        total = sum(len(batch) for batch in batches) + len(warm)
+        completed = 0
+
+        async def report():
+            await self._emit_progress(
+                SyncStage.FETCHING,
+                current=completed,
+                total=total,
+                message=f"Checking platform metadata ({completed}/{total} platforms)",
+            )
+
+        if total:
+            await report()
+        for batch in batches:
             await self._fetch_platform_batch(batch, since)
-        # Warm platforms need two lightweight requests each. Bound concurrency
-        # avoids paying the entire tunnel RTT serially for every platform.
+            completed += len(batch)
+            await report()
+
+        # Warm platforms need two lightweight requests each. Report each
+        # completed platform as soon as it returns, including fallback checks.
+        async def prefetch(unit):
+            nonlocal completed
+            result = await self._fetch_platform_delta(unit)
+            self._prefetched_deltas[unit.slug] = (result, since)
+            completed += 1
+            await report()
+
         for start in range(0, len(warm), 3):
             self._check_cancelling()
-            group = warm[start : start + 3]
-            results = await asyncio.gather(*(self._fetch_platform_delta(unit) for unit in group))
-            for unit, result in zip(group, results, strict=True):
-                self._prefetched_deltas[unit.slug] = (result, since)
+            await asyncio.gather(*(prefetch(unit) for unit in warm[start : start + 3]))
 
     async def _fetch_platform_batch(self, units: list[WorkUnit], since: str) -> None:
         if len(units) < 2:
